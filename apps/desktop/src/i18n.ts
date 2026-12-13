@@ -269,6 +269,8 @@ export const STRINGS: Record<Lang, Record<string, string>> = {
     "qc.last": "Last used: {mic} → {out}",
     "qc.connect": "Connect Audio",
     "qc.change": "Change Devices",
+    "disc.title": "Audio device disconnected",
+    "disc.reconnect": "Reconnect Audio",
 
     "loop.b.1": "Listen",
     "loop.b.2": "Breathe",
@@ -332,6 +334,12 @@ export const STRINGS: Record<Lang, Record<string, string>> = {
     "insp.dir.centered": "centered",
     "insp.lpcTitle": "LPC VOWEL PAD (< 350 HZ ONLY)",
     "insp.lpcWait": "Sing a sustained vowel (< 350 Hz)",
+    "insp.timingTitle": "VOWEL ON-THE-BEAT TIMING",
+    "insp.timingIdle": "Sing a phrase to measure onset timing",
+    "insp.timingMean": "Avg: {val} ms ({dir}) · {n} notes",
+    "insp.timingEarly": "early",
+    "insp.timingLate": "late",
+    "insp.timingOnBeat": "on beat",
 
     // Phrase Looper
     "lp.phrases": "MELODY PHRASES",
@@ -351,6 +359,7 @@ export const STRINGS: Record<Lang, Record<string, string>> = {
     "lp.idle": "Select 2–4 bars and press Space to practice your phrase loop.",
     "lp.bar": "Bar {n}",
     "lp.barsRange": "Bars {a}–{b}",
+    "lp.deleteCustom": "Delete imported MIDI",
 
     // Journal
     "jn.title": "Offline Voice Journal",
@@ -515,6 +524,8 @@ export const STRINGS: Record<Lang, Record<string, string>> = {
     "qc.last": "Último equipo: {mic} → {out}",
     "qc.connect": "Conectar Audio",
     "qc.change": "Cambiar Dispositivos",
+    "disc.title": "Dispositivo de audio desconectado",
+    "disc.reconnect": "Reconectar Audio",
 
     "loop.b.1": "Escucha",
     "loop.b.2": "Respira",
@@ -578,6 +589,12 @@ export const STRINGS: Record<Lang, Record<string, string>> = {
     "insp.dir.centered": "centrada",
     "insp.lpcTitle": "MAPA VOCÁLICO LPC (< 350 HZ)",
     "insp.lpcWait": "Canta una vocal sostenida (< 350 Hz)",
+    "insp.timingTitle": "PRECISIÓN RÍTMICA DE VOCAL",
+    "insp.timingIdle": "Canta una frase para medir ataques",
+    "insp.timingMean": "Prom: {val} ms ({dir}) · {n} notas",
+    "insp.timingEarly": "adelantado",
+    "insp.timingLate": "atrasado",
+    "insp.timingOnBeat": "a tiempo",
 
     // Phrase Looper
     "lp.phrases": "FRASES MELÓDICAS",
@@ -597,6 +614,7 @@ export const STRINGS: Record<Lang, Record<string, string>> = {
     "lp.idle": "Elige 2–4 compases y presiona Espacio para practicar tu frase.",
     "lp.bar": "Compás {n}",
     "lp.barsRange": "Compases {a}–{b}",
+    "lp.deleteCustom": "Eliminar MIDI importado",
 
     // Journal
     "jn.title": "Diario Vocal Offline",

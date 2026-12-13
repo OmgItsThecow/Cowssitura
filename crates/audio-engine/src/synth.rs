@@ -41,6 +41,29 @@ pub enum MidiEventKind {
     AllNotesOff,
 }
 
+/// Parameters for scheduling a sustained harmonic chord.
+#[derive(Debug, Clone, Copy)]
+pub struct ChordSchedule {
+    pub channel: i32,
+    pub root_midi: i32,
+    pub quality: ChordQuality,
+    pub start_sample: u64,
+    pub duration_beats: f32,
+    pub bpm: f32,
+    pub velocity: i32,
+}
+
+/// Parameters for scheduling a complete 4-Step Studio Lesson phrase.
+pub struct PhraseSchedule<'a> {
+    pub exercise: &'a ExerciseSpec,
+    pub root_midi: i32,
+    pub bpm: f32,
+    pub breath_beats: u32,
+    pub use_v7_modulation: bool,
+    pub guide_level: f32,
+    pub start_sample: u64,
+}
+
 /// Real-time SoundFont synthesizer with sample-accurate event scheduling.
 pub struct AccompanimentSynth {
     synth: Synthesizer,
@@ -225,41 +248,66 @@ impl AccompanimentSynth {
         }
     }
 
-    /// Schedule a sustained harmonic chord on the chosen channel (`CH_PIANO` or `CH_PAD`).
-    pub fn schedule_chord(
+    /// Schedule a single preview note with an automatic `NoteOff` so it never hangs.
+    pub fn schedule_note_preview(
         &mut self,
         channel: i32,
-        root_midi: i32,
-        quality: ChordQuality,
+        key: i32,
         start_sample: u64,
-        duration_beats: f32,
-        bpm: f32,
+        duration_secs: f32,
         velocity: i32,
     ) {
-        let spb = (self.sample_rate as f64 * 60.0) / bpm.max(30.0) as f64;
-        let dur = (duration_beats as f64 * spb).round() as u64;
-        let end = start_sample + dur;
+        let clamped_key = key.clamp(24, 108);
+        let dur_samples = (duration_secs.clamp(0.05, 4.0) * self.sample_rate as f32).round() as u64;
+        self.schedule(ScheduledMidiEvent {
+            sample_time: start_sample,
+            channel,
+            kind: MidiEventKind::NoteOn {
+                key: clamped_key,
+                velocity: velocity.clamp(1, 127),
+            },
+        });
+        self.schedule(ScheduledMidiEvent {
+            sample_time: start_sample + dur_samples,
+            channel,
+            kind: MidiEventKind::NoteOff { key: clamped_key },
+        });
+    }
 
-        let mut notes = Vec::with_capacity(5);
-        notes.push((root_midi - 12).clamp(24, 108));
-        for &iv in quality.intervals() {
-            notes.push((root_midi + iv).clamp(24, 108));
+    /// Schedule a sustained harmonic chord on the chosen channel (`CH_PIANO` or `CH_PAD`).
+    /// Zero heap allocations.
+    pub fn schedule_chord(&mut self, spec: ChordSchedule) {
+        let spb = (self.sample_rate as f64 * 60.0) / spec.bpm.max(30.0) as f64;
+        let dur = (spec.duration_beats as f64 * spb).round() as u64;
+        let end = spec.start_sample + dur;
+
+        let mut notes = [0_i32; 5];
+        notes[0] = (spec.root_midi - 12).clamp(24, 108);
+        let mut count = 1usize;
+        for &iv in spec.quality.intervals() {
+            if count < notes.len() {
+                notes[count] = (spec.root_midi + iv).clamp(24, 108);
+                count += 1;
+            }
         }
 
-        for (idx, &key) in notes.iter().enumerate() {
-            let roll = if channel == CH_PIANO {
+        for (idx, &key) in notes[..count].iter().enumerate() {
+            let roll = if spec.channel == CH_PIANO {
                 (idx as f32 * 0.005 * self.sample_rate as f32) as u64
             } else {
                 0
             };
             self.schedule(ScheduledMidiEvent {
-                sample_time: start_sample + roll,
-                channel,
-                kind: MidiEventKind::NoteOn { key, velocity },
+                sample_time: spec.start_sample + roll,
+                channel: spec.channel,
+                kind: MidiEventKind::NoteOn {
+                    key,
+                    velocity: spec.velocity,
+                },
             });
             self.schedule(ScheduledMidiEvent {
                 sample_time: end,
-                channel,
+                channel: spec.channel,
                 kind: MidiEventKind::NoteOff { key },
             });
         }
@@ -269,16 +317,15 @@ impl AccompanimentSynth {
     /// 1. Contextualize (`I` chord, `V7 -> I` modulation, sustained pad, or call motif)
     /// 2. Audiate & Breathe (`2–4` beat woodblock count-in)
     /// 3. Sing (continuous `guide_level` `0.0..=1.0` piano melody guide + harmonic backing)
-    pub fn schedule_exercise_phrase(
-        &mut self,
-        exercise: &ExerciseSpec,
-        root_midi: i32,
-        bpm: f32,
-        breath_beats: u32,
-        use_v7_modulation: bool,
-        guide_level: f32,
-        start_sample: u64,
-    ) {
+    pub fn schedule_exercise_phrase(&mut self, req: PhraseSchedule<'_>) {
+        let exercise = req.exercise;
+        let root_midi = req.root_midi;
+        let bpm = req.bpm;
+        let breath_beats = req.breath_beats;
+        let use_v7_modulation = req.use_v7_modulation;
+        let guide_level = req.guide_level;
+        let start_sample = req.start_sample;
+
         self.all_notes_off();
         let spb = (self.sample_rate as f64 * 60.0) / bpm.max(30.0) as f64;
         let beat_to_smp = |b: f32| start_sample + (b as f64 * spb).round() as u64;
@@ -291,15 +338,15 @@ impl AccompanimentSynth {
         match exercise.category {
             ExerciseCategory::CallAndResponse => {
                 // Play gentle I chord + melodic call motif during Contextualize
-                self.schedule_chord(
-                    CH_PIANO,
+                self.schedule_chord(ChordSchedule {
+                    channel: CH_PIANO,
                     root_midi,
-                    exercise.chord_quality,
+                    quality: exercise.chord_quality,
                     start_sample,
-                    1.5,
+                    duration_beats: 1.5,
                     bpm,
-                    70,
-                );
+                    velocity: 70,
+                });
                 for seg in &exercise.segments {
                     let key = (root_midi as f32 + seg.start_semitone).round() as i32;
                     let t_on = beat_to_smp(seg.start_beat);
@@ -325,40 +372,40 @@ impl AccompanimentSynth {
                 if use_v7_modulation {
                     self.schedule_v7_to_i_cue(root_midi, start_sample, bpm);
                 } else {
-                    self.schedule_chord(
-                        CH_PIANO,
+                    self.schedule_chord(ChordSchedule {
+                        channel: CH_PIANO,
                         root_midi,
-                        exercise.chord_quality,
+                        quality: exercise.chord_quality,
                         start_sample,
-                        ctx_beats.min(2.5),
+                        duration_beats: ctx_beats.min(2.5),
                         bpm,
-                        78,
-                    );
+                        velocity: 78,
+                    });
                 }
                 // Warm harmonic pad sustains smoothly across breath + singing so singer tunes to live harmony
-                self.schedule_chord(
-                    CH_PAD,
+                self.schedule_chord(ChordSchedule {
+                    channel: CH_PAD,
                     root_midi,
-                    exercise.chord_quality,
+                    quality: exercise.chord_quality,
                     start_sample,
-                    ctx_beats + breath_beats as f32 + exercise.sing_beats,
+                    duration_beats: ctx_beats + breath_beats as f32 + exercise.sing_beats,
                     bpm,
-                    58,
-                );
+                    velocity: 58,
+                });
             }
             ExerciseCategory::SovtGlide | ExerciseCategory::ChromaticVocalise => {
                 if use_v7_modulation {
                     self.schedule_v7_to_i_cue(root_midi, start_sample, bpm);
                 } else {
-                    self.schedule_chord(
-                        CH_PIANO,
+                    self.schedule_chord(ChordSchedule {
+                        channel: CH_PIANO,
                         root_midi,
-                        exercise.chord_quality,
+                        quality: exercise.chord_quality,
                         start_sample,
-                        ctx_beats.min(2.0),
+                        duration_beats: ctx_beats.min(2.0),
                         bpm,
-                        84,
-                    );
+                        velocity: 84,
+                    });
                 }
             }
         }
@@ -377,15 +424,15 @@ impl AccompanimentSynth {
             let mut pulse_beat = 0.0_f32;
             while pulse_beat < exercise.sing_beats - 1.0 {
                 let rem = (exercise.sing_beats - pulse_beat).min(5.5);
-                self.schedule_chord(
-                    CH_PIANO,
+                self.schedule_chord(ChordSchedule {
+                    channel: CH_PIANO,
                     root_midi,
-                    exercise.chord_quality,
-                    beat_to_smp(sing_start_beat + pulse_beat),
-                    rem,
+                    quality: exercise.chord_quality,
+                    start_sample: beat_to_smp(sing_start_beat + pulse_beat),
+                    duration_beats: rem,
                     bpm,
-                    54,
-                );
+                    velocity: 54,
+                });
                 pulse_beat += 6.0;
             }
         }

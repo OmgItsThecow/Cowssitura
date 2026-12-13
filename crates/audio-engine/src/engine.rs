@@ -22,7 +22,7 @@ use rtrb::{Producer, RingBuffer};
 use crate::devices::{find_input_device, find_output_device};
 use crate::error::{AudioEngineError, Result};
 use crate::mirror::{MirrorPlaybackCursor, VocalMirrorRecorder, VocalMirrorTake};
-use crate::synth::AccompanimentSynth;
+use crate::synth::{AccompanimentSynth, PhraseSchedule};
 use crate::worker::{
     spawn_dsp_worker, DspWorkerHandle, LessonStateSnapshot, MonitoringMode, ProfilerStage,
     TelemetrySnapshot, WorkerCommand,
@@ -32,6 +32,7 @@ use crate::worker::{
 pub enum AudioRtCommand {
     PlayNoteOn { channel: i32, key: i32, velocity: i32 },
     PlayNoteOff { channel: i32, key: i32 },
+    PlayNotePreview { channel: i32, key: i32, duration_secs: f32, velocity: i32 },
     PlayIChord { root_midi: i32, duration_beats: f32, bpm: f32 },
     PlayV7ToICue { target_root_midi: i32, bpm: f32 },
     PlayBreathCount { beats: u32, bpm: f32 },
@@ -42,6 +43,7 @@ pub enum AudioRtCommand {
         breath_beats: u32,
         use_v7_modulation: bool,
         guide_level: f32,
+        start_sample: u64,
     },
     AllNotesOff,
     SetTranspose(i8),
@@ -50,10 +52,35 @@ pub enum AudioRtCommand {
     SetReverbParams(ComfortReverbParams),
     SetRttSamples(usize),
     TriggerChirp(Vec<f32>),
-    ReplayVocalMirror { duration_secs: f32, vocal_gain: f32, piano_gain: f32 },
+    ReplayVocalMirror {
+        duration_secs: f32,
+        vocal_gain: f32,
+        piano_gain: f32,
+        prefer_last_phrase: bool,
+    },
     PlayExternalTake { take: VocalMirrorTake, gain: f32 },
-    ExtractTake { duration_secs: f32, reply: mpsc::Sender<VocalMirrorTake> },
+    ExtractTake {
+        duration_secs: f32,
+        prefer_last_phrase: bool,
+        reply: mpsc::Sender<VocalMirrorTake>,
+    },
     StopVocalMirror,
+}
+
+struct EngineReadyParts {
+    sample_rate: u32,
+    sample_clock: Arc<AtomicU64>,
+    calibration: CalibrationProfile,
+    monitoring_mode: Arc<RwLock<MonitoringMode>>,
+    rt_cmd_tx: Producer<AudioRtCommand>,
+    worker_cmd_tx: Producer<WorkerCommand>,
+    worker: DspWorkerHandle,
+}
+
+struct EngineHostParts {
+    ready: EngineReadyParts,
+    _input_stream: Stream,
+    _output_stream: Stream,
 }
 
 /// Top-level studio audio engine handle (`Send`, safe inside `Mutex` for Tauri state).
@@ -96,33 +123,14 @@ impl StudioAudioEngine {
         let in_name_owned = input_device_name.map(str::to_owned);
         let out_name_owned = output_device_name.map(str::to_owned);
 
-        let (ready_tx, ready_rx) = mpsc::channel::<
-            Result<(
-                u32,
-                Arc<AtomicU64>,
-                CalibrationProfile,
-                Arc<RwLock<MonitoringMode>>,
-                Producer<AudioRtCommand>,
-                Producer<WorkerCommand>,
-                DspWorkerHandle,
-            )>,
-        >();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<EngineReadyParts>>();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
 
         let host_join = thread::Builder::new()
             .name("cowssitura-audio-host".into())
             .spawn(move || {
-                let init_result = (|| -> Result<(
-                    u32,
-                    Arc<AtomicU64>,
-                    CalibrationProfile,
-                    Arc<RwLock<MonitoringMode>>,
-                    Producer<AudioRtCommand>,
-                    Producer<WorkerCommand>,
-                    DspWorkerHandle,
-                    Stream,
-                    Stream,
-                )> {
+                let init_result = (|| -> Result<EngineHostParts> {
+                    crate::devices::configure_ios_audio_session();
                     let mut cal = calibration;
                     let in_device = find_input_device(in_name_owned.as_deref())?;
                     let out_device = find_output_device(out_name_owned.as_deref())?;
@@ -172,6 +180,7 @@ impl StudioAudioEngine {
                         cal.dry_monitor_allowed,
                     );
                     let monitoring_mode = Arc::new(RwLock::new(initial_mode));
+                    let stream_error: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
 
                     let worker = spawn_dsp_worker(
                         sample_rate as f32,
@@ -179,14 +188,18 @@ impl StudioAudioEngine {
                         worker_cmd_rx,
                         Arc::clone(&sample_clock),
                         Arc::clone(&monitoring_mode),
+                        Arc::clone(&stream_error),
                     );
 
                     let mut synth =
                         AccompanimentSynth::from_sf2_bytes(&sf2_owned, sample_rate, 4096)?;
                     let mut reverb =
                         ComfortReverb::new(sample_rate as f32, ComfortReverbParams::default());
-                    let mut mirror_recorder = VocalMirrorRecorder::new(sample_rate, 45.0);
+                    let mut mirror_recorder = VocalMirrorRecorder::new(sample_rate, 60.0);
                     let mut mirror_player = MirrorPlaybackCursor::new();
+                    let mut pending_phrase: Option<(u64, usize)> = None;
+                    let mut last_phrase_bookmark: Option<(u64, usize)> = None;
+                    let mut queued_mirror_replay: Option<(f32, f32)> = None;
 
                     // Pre-allocated RT synth output slabs (zero allocations inside callback)
                     let mut synth_l = vec![0.0_f32; 4096];
@@ -198,6 +211,7 @@ impl StudioAudioEngine {
                     let mut chirp_pos: usize = 0;
 
                     let in_ch = in_config.channels as usize;
+                    let in_err_state = Arc::clone(&stream_error);
                     let input_stream = in_device
                         .build_input_stream(
                             &in_config,
@@ -208,7 +222,14 @@ impl StudioAudioEngine {
                                     let _ = mic_to_out_tx.push(mono);
                                 }
                             },
-                            |err| eprintln!("[cowssitura] input stream error: {err}"),
+                            move |err| {
+                                eprintln!("[cowssitura] input stream error: {err}");
+                                if let Ok(mut g) = in_err_state.write() {
+                                    if g.is_none() {
+                                        *g = Some(format!("Input audio device disconnected ({err})"));
+                                    }
+                                }
+                            },
                             None,
                         )
                         .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
@@ -233,6 +254,18 @@ impl StudioAudioEngine {
                                         AudioRtCommand::PlayNoteOff { channel, key } => {
                                             synth.note_off_now(channel, key)
                                         }
+                                        AudioRtCommand::PlayNotePreview {
+                                            channel,
+                                            key,
+                                            duration_secs,
+                                            velocity,
+                                        } => synth.schedule_note_preview(
+                                            channel,
+                                            key,
+                                            block_start,
+                                            duration_secs,
+                                            velocity,
+                                        ),
                                         AudioRtCommand::PlayIChord {
                                             root_midi,
                                             duration_beats,
@@ -262,17 +295,33 @@ impl StudioAudioEngine {
                                             breath_beats,
                                             use_v7_modulation,
                                             guide_level,
+                                            start_sample,
                                         } => {
                                             mirror_player.stop();
-                                            synth.schedule_exercise_phrase(
-                                                &exercise,
+                                            queued_mirror_replay = None;
+                                            let spb = (sr as f64 * 60.0) / bpm.max(30.0) as f64;
+                                            let total_beats = (exercise.context_beats
+                                                + breath_beats as f32
+                                                + exercise.sing_beats)
+                                                as f64;
+                                            let sing_samples =
+                                                ((exercise.sing_beats as f64 * spb).round() as usize)
+                                                    .max(64);
+                                            let sing_end_clock =
+                                                start_sample + (total_beats * spb).round() as u64;
+                                            pending_phrase = Some((
+                                                sing_end_clock + calibrated_rtt_samples as u64,
+                                                sing_samples,
+                                            ));
+                                            synth.schedule_exercise_phrase(PhraseSchedule {
+                                                exercise: &exercise,
                                                 root_midi,
                                                 bpm,
                                                 breath_beats,
                                                 use_v7_modulation,
                                                 guide_level,
-                                                block_start,
-                                            );
+                                                start_sample,
+                                            });
                                         }
                                         AudioRtCommand::AllNotesOff => synth.all_notes_off(),
                                         AudioRtCommand::SetTranspose(st) => synth.set_transpose(st),
@@ -295,13 +344,38 @@ impl StudioAudioEngine {
                                             duration_secs,
                                             vocal_gain,
                                             piano_gain,
+                                            prefer_last_phrase,
                                         } => {
-                                            let dur_samples = (duration_secs * sr as f32) as usize;
-                                            let take = mirror_recorder.extract_aligned_take(
-                                                dur_samples,
-                                                calibrated_rtt_samples,
-                                            );
-                                            mirror_player.start(take, vocal_gain, piano_gain);
+                                            if prefer_last_phrase && pending_phrase.is_some() {
+                                                queued_mirror_replay =
+                                                    Some((vocal_gain, piano_gain));
+                                            } else {
+                                                let (end_w, dur_s) = if prefer_last_phrase {
+                                                    if let Some((bm_end, bm_dur)) =
+                                                        last_phrase_bookmark
+                                                    {
+                                                        (bm_end, bm_dur)
+                                                    } else {
+                                                        (
+                                                            mirror_recorder.total_written(),
+                                                            (duration_secs * sr as f32) as usize,
+                                                        )
+                                                    }
+                                                } else {
+                                                    (
+                                                        mirror_recorder.total_written(),
+                                                        (duration_secs * sr as f32) as usize,
+                                                    )
+                                                };
+                                                mirror_player.start_ring_window(
+                                                    &mirror_recorder,
+                                                    end_w,
+                                                    dur_s,
+                                                    calibrated_rtt_samples,
+                                                    vocal_gain,
+                                                    piano_gain,
+                                                );
+                                            }
                                         }
                                         AudioRtCommand::PlayExternalTake { take, gain } => {
                                             synth.all_notes_off();
@@ -309,77 +383,138 @@ impl StudioAudioEngine {
                                         }
                                         AudioRtCommand::ExtractTake {
                                             duration_secs,
+                                            prefer_last_phrase,
                                             reply,
                                         } => {
-                                            let dur_samples = (duration_secs * sr as f32) as usize;
-                                            let take = mirror_recorder.extract_aligned_take(
-                                                dur_samples,
+                                            let (end_w, dur_s) = if prefer_last_phrase {
+                                                if let Some((bm_end, bm_dur)) = last_phrase_bookmark
+                                                {
+                                                    (bm_end, bm_dur)
+                                                } else {
+                                                    (
+                                                        mirror_recorder.total_written(),
+                                                        (duration_secs * sr as f32) as usize,
+                                                    )
+                                                }
+                                            } else {
+                                                (
+                                                    mirror_recorder.total_written(),
+                                                    (duration_secs * sr as f32) as usize,
+                                                )
+                                            };
+                                            let take = mirror_recorder.extract_aligned_take_at(
+                                                end_w,
+                                                dur_s,
                                                 calibrated_rtt_samples,
                                             );
                                             let _ = reply.send(take);
                                         }
-                                        AudioRtCommand::StopVocalMirror => mirror_player.stop(),
+                                        AudioRtCommand::StopVocalMirror => {
+                                            queued_mirror_replay = None;
+                                            mirror_player.stop();
+                                        }
                                     }
                                 }
 
-                                let render_n = frames.min(synth_l.len());
-                                synth.render_block(
-                                    block_start,
-                                    &mut synth_l[..render_n],
-                                    &mut synth_r[..render_n],
-                                );
+                                // Guard against input/output clock domain drift accumulating latency.
+                                let mic_slots = mic_to_out_rx.slots();
+                                if mic_slots > frames + 512 {
+                                    for _ in 0..(mic_slots - frames - 256) {
+                                        let _ = mic_to_out_rx.pop();
+                                    }
+                                }
 
-                                for i in 0..render_n {
-                                    let mic = mic_to_out_rx.pop().unwrap_or(0.0);
-                                    let sl = synth_l[i];
-                                    let sr_s = synth_r[i];
+                                let mut frame_offset = 0usize;
+                                while frame_offset < frames {
+                                    let chunk = (frames - frame_offset).min(synth_l.len());
+                                    let chunk_start = block_start + frame_offset as u64;
+                                    synth.render_block(
+                                        chunk_start,
+                                        &mut synth_l[..chunk],
+                                        &mut synth_r[..chunk],
+                                    );
 
-                                    mirror_recorder.push_frame(mic, sl, sr_s);
+                                    for i in 0..chunk {
+                                        let mic = mic_to_out_rx.pop().unwrap_or(0.0);
+                                        let sl = synth_l[i];
+                                        let sr_s = synth_r[i];
 
-                                    let (mon_l, mon_r) = match active_mode {
-                                        MonitoringMode::Off => (0.0, 0.0),
-                                        MonitoringMode::ComfortReverbOnly => {
-                                            reverb.process_mono_to_stereo(mic)
+                                        mirror_recorder.push_frame(mic, sl, sr_s);
+
+                                        if let Some((target_clock, sing_samples)) = pending_phrase {
+                                            let cur_clock = chunk_start + i as u64 + 1;
+                                            if cur_clock >= target_clock {
+                                                let end_w = mirror_recorder.total_written();
+                                                last_phrase_bookmark = Some((end_w, sing_samples));
+                                                pending_phrase = None;
+                                                if let Some((vg, pg)) = queued_mirror_replay.take() {
+                                                    mirror_player.start_ring_window(
+                                                        &mirror_recorder,
+                                                        end_w,
+                                                        sing_samples,
+                                                        calibrated_rtt_samples,
+                                                        vg,
+                                                        pg,
+                                                    );
+                                                }
+                                            }
                                         }
-                                        MonitoringMode::DryAndReverb => {
-                                            let (wl, wr) = reverb.process_mono_to_stereo(mic);
-                                            (mic * 0.55 + wl, mic * 0.55 + wr)
-                                        }
-                                    };
 
-                                    let (mir_l, mir_r) = mirror_player.next_stereo();
+                                        let (mon_l, mon_r) = match active_mode {
+                                            MonitoringMode::Off => (0.0, 0.0),
+                                            MonitoringMode::ComfortReverbOnly => {
+                                                reverb.process_mono_to_stereo(mic)
+                                            }
+                                            MonitoringMode::DryAndReverb => {
+                                                let (wl, wr) = reverb.process_mono_to_stereo(mic);
+                                                (mic * 0.55 + wl, mic * 0.55 + wr)
+                                            }
+                                        };
 
-                                    let chirp_s = if let Some(ref cb) = chirp_buf {
-                                        if chirp_pos < cb.len() {
-                                            let s = cb[chirp_pos];
-                                            chirp_pos += 1;
-                                            s
+                                        let (mir_l, mir_r) =
+                                            mirror_player.next_stereo(&mirror_recorder);
+
+                                        let chirp_s = if let Some(ref cb) = chirp_buf {
+                                            if chirp_pos < cb.len() {
+                                                let s = cb[chirp_pos];
+                                                chirp_pos += 1;
+                                                s
+                                            } else {
+                                                chirp_buf = None;
+                                                0.0
+                                            }
                                         } else {
-                                            chirp_buf = None;
                                             0.0
-                                        }
-                                    } else {
-                                        0.0
-                                    };
+                                        };
 
-                                    let out_l = (sl + mon_l + mir_l + chirp_s).tanh();
-                                    let out_r = (sr_s + mon_r + mir_r + chirp_s).tanh();
+                                        let out_l = (sl + mon_l + mir_l + chirp_s).tanh();
+                                        let out_r = (sr_s + mon_r + mir_r + chirp_s).tanh();
 
-                                    let base = i * out_ch;
-                                    if out_ch == 1 {
-                                        data[base] = 0.5 * (out_l + out_r);
-                                    } else {
-                                        data[base] = out_l;
-                                        data[base + 1] = out_r;
-                                        for extra in 2..out_ch {
-                                            data[base + extra] = 0.0;
+                                        let base = (frame_offset + i) * out_ch;
+                                        if out_ch == 1 {
+                                            data[base] = 0.5 * (out_l + out_r);
+                                        } else {
+                                            data[base] = out_l;
+                                            data[base + 1] = out_r;
+                                            for extra in 2..out_ch {
+                                                data[base + extra] = 0.0;
+                                            }
                                         }
                                     }
+
+                                    frame_offset += chunk;
                                 }
 
-                                clock.fetch_add(render_n as u64, Ordering::Relaxed);
+                                clock.fetch_add(frames as u64, Ordering::Relaxed);
                             },
-                            |err| eprintln!("[cowssitura] output stream error: {err}"),
+                            move |err| {
+                                eprintln!("[cowssitura] output stream error: {err}");
+                                if let Ok(mut g) = stream_error.write() {
+                                    if g.is_none() {
+                                        *g = Some(format!("Output audio device disconnected ({err})"));
+                                    }
+                                }
+                            },
                             None,
                         )
                         .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
@@ -391,22 +526,24 @@ impl StudioAudioEngine {
                         .play()
                         .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
 
-                    Ok((
-                        sample_rate,
-                        sample_clock,
-                        cal,
-                        monitoring_mode,
-                        rt_cmd_tx,
-                        worker_cmd_tx,
-                        worker,
-                        input_stream,
-                        output_stream,
-                    ))
+                    Ok(EngineHostParts {
+                        ready: EngineReadyParts {
+                            sample_rate,
+                            sample_clock,
+                            calibration: cal,
+                            monitoring_mode,
+                            rt_cmd_tx,
+                            worker_cmd_tx,
+                            worker,
+                        },
+                        _input_stream: input_stream,
+                        _output_stream: output_stream,
+                    })
                 })();
 
                 match init_result {
-                    Ok((sr, clock, cal, mon, rt_tx, wk_tx, worker, _in_s, _out_s)) => {
-                        let _ = ready_tx.send(Ok((sr, clock, cal, mon, rt_tx, wk_tx, worker)));
+                    Ok(host) => {
+                        let _ = ready_tx.send(Ok(host.ready));
                         // Keep cpal streams alive on this thread until StudioAudioEngine is dropped.
                         let _ = stop_rx.recv();
                     }
@@ -417,19 +554,18 @@ impl StudioAudioEngine {
             })
             .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
 
-        let (sample_rate, sample_clock, cal, monitoring_mode, rt_cmd_tx, worker_cmd_tx, worker) =
-            ready_rx
-                .recv()
-                .map_err(|_| AudioEngineError::InvalidState("Audio host thread terminated".into()))??;
+        let ready = ready_rx
+            .recv()
+            .map_err(|_| AudioEngineError::InvalidState("Audio host thread terminated".into()))??;
 
         Ok(Self {
-            sample_rate,
-            sample_clock,
-            calibration: cal,
-            monitoring_mode,
-            rt_cmd_tx,
-            worker_cmd_tx,
-            worker,
+            sample_rate: ready.sample_rate,
+            sample_clock: ready.sample_clock,
+            calibration: ready.calibration,
+            monitoring_mode: ready.monitoring_mode,
+            rt_cmd_tx: ready.rt_cmd_tx,
+            worker_cmd_tx: ready.worker_cmd_tx,
+            worker: ready.worker,
             host_stop_tx: Some(stop_tx),
             host_join: Some(host_join),
         })
@@ -477,10 +613,15 @@ impl StudioAudioEngine {
 
     /// Extract the most recent latency-aligned take from the Vocal Mirror ring buffer
     /// so it can be persisted to the offline Voice Journal.
-    pub fn capture_latest_take(&mut self, duration_secs: f32) -> Result<VocalMirrorTake> {
+    pub fn capture_latest_take(
+        &mut self,
+        duration_secs: f32,
+        prefer_last_phrase: bool,
+    ) -> Result<VocalMirrorTake> {
         let (tx, rx) = mpsc::channel();
         self.send_rt(AudioRtCommand::ExtractTake {
             duration_secs: duration_secs.clamp(1.0, 35.0),
+            prefer_last_phrase,
             reply: tx,
         });
         rx.recv_timeout(std::time::Duration::from_millis(500))
@@ -502,7 +643,8 @@ impl StudioAudioEngine {
         use_v7_modulation: bool,
         guide_level: f32,
     ) {
-        let start_sample = self.sample_clock.load(Ordering::Relaxed);
+        let lead = (self.sample_rate as u64 / 50).max(256);
+        let start_sample = self.sample_clock.load(Ordering::Relaxed) + lead;
         let _ = self.worker_cmd_tx.push(WorkerCommand::StartLessonTrace {
             exercise: exercise.clone(),
             root_midi,
@@ -517,6 +659,7 @@ impl StudioAudioEngine {
             breath_beats,
             use_v7_modulation,
             guide_level,
+            start_sample,
         });
     }
 
@@ -534,6 +677,7 @@ impl StudioAudioEngine {
     /// Enforce safe monitoring policy: dry pass-through is only allowed if RTT < 12 ms.
     pub fn set_monitoring_mode(&mut self, requested: MonitoringMode) -> MonitoringMode {
         let safe = enforce_safe_monitoring(requested, self.calibration.dry_monitor_allowed);
+        self.calibration.comfort_reverb_enabled = safe != MonitoringMode::Off;
         if let Ok(mut guard) = self.monitoring_mode.write() {
             *guard = safe;
         }
@@ -618,11 +762,12 @@ impl StudioAudioEngine {
         let _ = self.worker_cmd_tx.push(WorkerCommand::FinalizeProfiler);
     }
 
-    pub fn replay_vocal_mirror(&mut self, duration_secs: f32) {
+    pub fn replay_vocal_mirror(&mut self, duration_secs: f32, prefer_last_phrase: bool) {
         self.send_rt(AudioRtCommand::ReplayVocalMirror {
             duration_secs: duration_secs.clamp(1.0, 30.0),
             vocal_gain: 1.0,
             piano_gain: 0.42,
+            prefer_last_phrase,
         });
     }
 }

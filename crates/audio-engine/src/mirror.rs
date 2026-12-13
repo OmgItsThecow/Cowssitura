@@ -119,6 +119,52 @@ impl VocalMirrorRecorder {
         self.total_written
     }
 
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    #[inline]
+    pub fn read_frame(&self, ref_idx: usize, mic_idx: usize) -> (f32, f32, f32) {
+        (
+            self.mic_ring[mic_idx],
+            self.ref_l_ring[ref_idx],
+            self.ref_r_ring[ref_idx],
+        )
+    }
+
+    /// Resolve `(ref_start_idx, mic_start_idx, len)` for a latency-aligned window
+    /// ending at `end_written` (in absolute written frames). Returns `None` if insufficient
+    /// valid data remains in the ring buffer.
+    pub fn resolve_aligned_window(
+        &self,
+        end_written: u64,
+        duration_samples: usize,
+        rtt_samples: usize,
+    ) -> Option<(usize, usize, usize)> {
+        let cap = self.capacity as u64;
+        let clamped_end = end_written.min(self.total_written);
+        let oldest_valid = self.total_written.saturating_sub(cap);
+        if clamped_end <= oldest_valid + rtt_samples as u64 + 64 {
+            return None;
+        }
+        let max_aligned = (clamped_end - oldest_valid - rtt_samples as u64) as usize;
+        let len = duration_samples.min(max_aligned);
+        if len < 64 {
+            return None;
+        }
+        let mic_start_abs = clamped_end - len as u64;
+        let ref_start_abs = mic_start_abs - rtt_samples as u64;
+        Some((
+            (ref_start_abs % cap) as usize,
+            (mic_start_abs % cap) as usize,
+            len,
+        ))
+    }
+
     /// Extract the most recent `duration_samples` as a latency-compensated `VocalMirrorTake`.
     ///
     /// Because the singer heard the reference piano delayed by the output latency and their
@@ -129,24 +175,27 @@ impl VocalMirrorRecorder {
         duration_samples: usize,
         rtt_samples: usize,
     ) -> VocalMirrorTake {
-        let available = (self.total_written as usize).min(self.capacity);
-        if available <= rtt_samples + 64 {
+        self.extract_aligned_take_at(self.total_written, duration_samples, rtt_samples)
+    }
+
+    /// Extract a latency-compensated `VocalMirrorTake` ending at a specific `end_written`
+    /// ring-buffer bookmark (useful for capturing the exact sung phrase even after Review silence).
+    pub fn extract_aligned_take_at(
+        &self,
+        end_written: u64,
+        duration_samples: usize,
+        rtt_samples: usize,
+    ) -> VocalMirrorTake {
+        let Some((ref_start, mic_start, len)) =
+            self.resolve_aligned_window(end_written, duration_samples, rtt_samples)
+        else {
             return VocalMirrorTake {
                 sample_rate: self.sample_rate,
                 vocal_mono: Vec::new(),
                 ref_left: Vec::new(),
                 ref_right: Vec::new(),
             };
-        }
-
-        let max_aligned = available - rtt_samples;
-        let len = duration_samples.min(max_aligned);
-
-        // Reference window ends `rtt_samples` before `write_pos` so every reference sample `i`
-        // has its matching delayed mic sample at `i + rtt_samples`.
-        let ref_end = (self.write_pos + self.capacity - (rtt_samples % self.capacity)) % self.capacity;
-        let ref_start = (ref_end + self.capacity - (len % self.capacity)) % self.capacity;
-        let mic_start = (ref_start + rtt_samples) % self.capacity;
+        };
 
         let mut vocal_mono = Vec::with_capacity(len);
         let mut ref_left = Vec::with_capacity(len);
@@ -183,9 +232,22 @@ impl VocalMirrorRecorder {
     }
 }
 
-/// Zero-allocation real-time playback cursor for a `VocalMirrorTake`.
+enum PlaybackSource {
+    Idle,
+    RingWindow {
+        ref_start: usize,
+        mic_start: usize,
+        len: usize,
+        fade: usize,
+        capacity: usize,
+    },
+    External(VocalMirrorTake),
+}
+
+/// Zero-allocation real-time playback cursor for both ring-buffer Vocal Mirror
+/// replays and saved `VocalMirrorTake` WAVs.
 pub struct MirrorPlaybackCursor {
-    take: Option<VocalMirrorTake>,
+    source: PlaybackSource,
     pos: usize,
     vocal_gain: f32,
     piano_gain: f32,
@@ -194,48 +256,110 @@ pub struct MirrorPlaybackCursor {
 impl MirrorPlaybackCursor {
     pub fn new() -> Self {
         Self {
-            take: None,
+            source: PlaybackSource::Idle,
             pos: 0,
             vocal_gain: 1.0,
             piano_gain: 0.42,
         }
     }
 
+    /// Start zero-allocation playback directly from `recorder`'s circular buffer.
+    pub fn start_ring_window(
+        &mut self,
+        recorder: &VocalMirrorRecorder,
+        end_written: u64,
+        duration_samples: usize,
+        rtt_samples: usize,
+        vocal_gain: f32,
+        piano_gain: f32,
+    ) -> bool {
+        let Some((ref_start, mic_start, len)) =
+            recorder.resolve_aligned_window(end_written, duration_samples, rtt_samples)
+        else {
+            self.stop();
+            return false;
+        };
+        let fade = ((0.010 * recorder.sample_rate() as f32) as usize).min(len / 4);
+        self.source = PlaybackSource::RingWindow {
+            ref_start,
+            mic_start,
+            len,
+            fade,
+            capacity: recorder.capacity(),
+        };
+        self.pos = 0;
+        self.vocal_gain = vocal_gain;
+        self.piano_gain = piano_gain;
+        true
+    }
+
     pub fn start(&mut self, take: VocalMirrorTake, vocal_gain: f32, piano_gain: f32) {
-        self.take = Some(take);
+        self.source = PlaybackSource::External(take);
         self.pos = 0;
         self.vocal_gain = vocal_gain;
         self.piano_gain = piano_gain;
     }
 
     pub fn stop(&mut self) {
-        self.take = None;
+        self.source = PlaybackSource::Idle;
         self.pos = 0;
     }
 
     pub fn is_playing(&self) -> bool {
-        self.take
-            .as_ref()
-            .map(|t| self.pos < t.len_samples())
-            .unwrap_or(false)
+        match &self.source {
+            PlaybackSource::Idle => false,
+            PlaybackSource::RingWindow { len, .. } => self.pos < *len,
+            PlaybackSource::External(t) => self.pos < t.len_samples(),
+        }
     }
 
-    /// Mix the next stereo sample into `(left, right)`. Zero allocations.
+    /// Mix the next stereo sample into `(left, right)`. Zero heap allocations.
     #[inline]
-    pub fn next_stereo(&mut self) -> (f32, f32) {
-        let Some(ref take) = self.take else {
-            return (0.0, 0.0);
-        };
-        if self.pos >= take.len_samples() {
-            self.take = None;
-            return (0.0, 0.0);
+    pub fn next_stereo(&mut self, recorder: &VocalMirrorRecorder) -> (f32, f32) {
+        match &self.source {
+            PlaybackSource::Idle => (0.0, 0.0),
+            PlaybackSource::RingWindow {
+                ref_start,
+                mic_start,
+                len,
+                fade,
+                capacity,
+            } => {
+                if self.pos >= *len {
+                    return (0.0, 0.0);
+                }
+                let i = self.pos;
+                self.pos += 1;
+                let r_idx = (*ref_start + i) % *capacity;
+                let m_idx = (*mic_start + i) % *capacity;
+                let (mic, rl, rr) = recorder.read_frame(r_idx, m_idx);
+
+                let fade_gain = if *fade > 0 && i < *fade {
+                    0.5 * (1.0 - (std::f32::consts::PI * i as f32 / *fade as f32).cos())
+                } else if *fade > 0 && i >= *len - *fade {
+                    let k = *len - 1 - i;
+                    0.5 * (1.0 - (std::f32::consts::PI * k as f32 / *fade as f32).cos())
+                } else {
+                    1.0
+                };
+
+                let v = mic * self.vocal_gain * fade_gain;
+                let pg = self.piano_gain * fade_gain;
+                (v + rl * pg, v + rr * pg)
+            }
+            PlaybackSource::External(take) => {
+                if self.pos >= take.len_samples() {
+                    return (0.0, 0.0);
+                }
+                let i = self.pos;
+                self.pos += 1;
+                let v = take.vocal_mono[i] * self.vocal_gain;
+                (
+                    v + take.ref_left[i] * self.piano_gain,
+                    v + take.ref_right[i] * self.piano_gain,
+                )
+            }
         }
-        let i = self.pos;
-        self.pos += 1;
-        let v = take.vocal_mono[i] * self.vocal_gain;
-        let l = v + take.ref_left[i] * self.piano_gain;
-        let r = v + take.ref_right[i] * self.piano_gain;
-        (l, r)
     }
 }
 

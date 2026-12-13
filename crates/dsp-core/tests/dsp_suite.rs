@@ -230,16 +230,16 @@ fn onset_detector_tracks_vowel_attack_grace_window_and_scoop() {
 
     let mut signal = vec![0.0_f32; total];
     let mut phase = 0.0_f64;
-    for i in 0..total {
+    for (i, slot) in signal.iter_mut().enumerate() {
         if i < consonant_samples {
-            signal[i] = rng.next_f32() * 0.06;
+            *slot = rng.next_f32() * 0.06;
         } else {
             let v_idx = i - consonant_samples;
             let frac = (v_idx as f32 / scoop_samples as f32).clamp(0.0, 1.0);
             let midi = 68.0 + frac * 1.0; // +100 cent upward scoop into A4 (69.0)
             let hz = midi_to_hz(midi) as f64;
             phase += std::f64::consts::TAU * hz / sr as f64;
-            signal[i] = (0.45 * phase.sin() + 0.25 * (2.0 * phase).sin()) as f32;
+            *slot = (0.45 * phase.sin() + 0.25 * (2.0 * phase).sin()) as f32;
         }
     }
 
@@ -281,12 +281,12 @@ fn onset_detector_tracks_vowel_attack_grace_window_and_scoop() {
     let timing_err_ms = ev.timing_error_ms.expect("timing_error_ms must be Some");
     // Window fill latency causes vowel clarity to cross 0.85 within ~15-35 ms of onset
     assert!(
-        timing_err_ms >= -10.0 && timing_err_ms <= 45.0,
+        (-10.0..=45.0).contains(&timing_err_ms),
         "Unexpected onset timing offset: {timing_err_ms:.2} ms"
     );
 
     assert!(
-        grace_frames >= 12 && grace_frames <= 25,
+        (12..=25).contains(&grace_frames),
         "Expected ~18 grace frames (100 ms), got {grace_frames}"
     );
     assert!(post_grace_voiced_frames > 20);

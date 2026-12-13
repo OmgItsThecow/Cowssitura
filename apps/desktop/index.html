@@ -38,6 +38,22 @@
         </div>
       </header>
 
+      <!-- Global Audio Disconnect Recovery Banner -->
+      <div id="disconnect-banner" class="disconnect-banner hidden" role="alert">
+        <div>
+          <strong data-i18n="disc.title">Audio device disconnected</strong>
+          <span id="disconnect-detail" class="small-val"></span>
+        </div>
+        <div class="transport-left">
+          <button id="btn-disconnect-reconnect" class="btn btn-primary" type="button" data-i18n="disc.reconnect">
+            Reconnect Audio
+          </button>
+          <button id="btn-disconnect-setup" class="btn btn-ghost" type="button" data-i18n="qc.change">
+            Change Devices
+          </button>
+        </div>
+      </div>
+
       <!-- ================================================================ -->
       <!-- VIEW 1: FOCUSED 8-STEP STUDIO SETUP WIZARD                       -->
       <!-- ================================================================ -->
@@ -551,6 +567,20 @@
             </div>
             <div class="hnr-bar-track">
               <div id="insp-hnr-bar" class="hnr-bar-fill" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="insp-card">
+            <div class="label-row" style="margin-bottom: 6px;">
+              <span class="small-label" data-i18n="insp.timingTitle">VOWEL ON-THE-BEAT TIMING</span>
+              <span id="insp-timing-last" class="mono small-val">-- ms</span>
+            </div>
+            <div class="timing-track">
+              <div class="timing-sweet"></div>
+              <div id="insp-timing-dot" class="timing-dot" style="left: 50%"></div>
+            </div>
+            <div id="insp-timing-mean" class="mono small-val" style="margin-top: 5px;" data-i18n="insp.timingIdle">
+              Sing a phrase to measure onset timing
             </div>
           </div>
 

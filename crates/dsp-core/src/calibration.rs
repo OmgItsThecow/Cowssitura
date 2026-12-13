@@ -183,7 +183,7 @@ pub fn estimate_round_trip_latency(
 
     // Cross-correlation: IFFT(FFT(recorded) * conj(FFT(reference)))
     for i in 0..fft_size {
-        rec_buf[i] = rec_buf[i] * ref_buf[i].conj();
+        rec_buf[i] *= ref_buf[i].conj();
     }
     fft_inv.process(&mut rec_buf);
 
@@ -195,8 +195,8 @@ pub fn estimate_round_trip_latency(
     let mut best_abs = 0.0_f32;
     let mut sum_sq = 0.0_f64;
 
-    for lag in 0..=max_lag {
-        let val = rec_buf[lag].re.abs();
+    for (lag, c) in rec_buf.iter().enumerate().take(max_lag + 1) {
+        let val = c.re.abs();
         sum_sq += (val as f64) * (val as f64);
         if val > best_abs {
             best_abs = val;

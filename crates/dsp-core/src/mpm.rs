@@ -269,7 +269,7 @@ impl MpmDetector {
         };
 
         // Step 3: Parabolic interpolation around peak_tau for sub-sample precision.
-        let (refined_tau, refined_clarity) = if peak_tau > 1 && peak_tau + 1 <= max_lag {
+        let (refined_tau, refined_clarity) = if peak_tau > 1 && peak_tau < max_lag {
             parabolic_interpolation(
                 self.nsdf[peak_tau - 1],
                 self.nsdf[peak_tau],
@@ -317,7 +317,7 @@ impl MpmDetector {
                                     && v >= self.config.clarity_threshold
                             },
                         ) {
-                            let (alt_ref_tau, _) = if alt_tau > 1 && alt_tau + 1 <= max_lag {
+                            let (alt_ref_tau, _) = if alt_tau > 1 && alt_tau < max_lag {
                                 parabolic_interpolation(
                                     self.nsdf[alt_tau - 1],
                                     self.nsdf[alt_tau],

@@ -90,6 +90,7 @@ interface TelemetrySnapshot {
   latency_result: LatencyCalibration | null;
   vocal_profile: VocalProfile | null;
   monitoring_mode: "Off" | "ComfortReverbOnly" | "DryAndReverb";
+  stream_error: string | null;
 }
 
 interface TargetSegment {
@@ -175,6 +176,9 @@ interface InspectorSnapshot {
   vibrato_extent_cents: number;
   cent_histogram: number[];
   mean_bias_cents: number;
+  last_onset_timing_ms: number | null;
+  mean_onset_timing_ms: number;
+  onset_count: number;
 }
 
 interface MelodyPhrase {
@@ -251,6 +255,12 @@ let dryMonitorAllowed = false;
 let currentMonitorMode: "Off" | "ComfortReverbOnly" | "DryAndReverb" = "ComfortReverbOnly";
 let latestProfile: VocalProfile | null = null;
 let lastAppliedRtt = -1;
+let lastNoiseFloorKey = "";
+let lastLatencyKey = "";
+let bleedTimerId: number | null = null;
+let looperTimerId: number | null = null;
+let lastPollMs = 0;
+let dirtyStaticCanvas = true;
 const completedSteps = new Set<number>();
 let activeProfilerStage: "Idle" | "Speaking" | "LowRange" | "HighRange" = "Idle";
 
@@ -331,9 +341,27 @@ function localizeDetail(detail: string): string {
   return detail;
 }
 
-// =========================================================================
-// LIVE LANGUAGE SWITCHING (EN | ES)
-// =========================================================================
+function prepareCanvas(canvas: HTMLCanvasElement): {
+  ctx: CanvasRenderingContext2D;
+  w: number;
+  h: number;
+} | null {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  const rect = canvas.getBoundingClientRect();
+  const cssW = rect.width > 1 ? Math.round(rect.width) : canvas.width;
+  const cssH = rect.height > 1 ? Math.round(rect.height) : canvas.height;
+  const targetW = Math.round(cssW * dpr);
+  const targetH = Math.round(cssH * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  return { ctx, w: cssW, h: cssH };
+}
 async function setLanguage(lang: Lang) {
   currentLang = lang;
   localStorage.setItem(LANG_STORAGE_KEY, lang);
@@ -457,10 +485,19 @@ function updateShortcutHint() {
 async function setAppMode(mode: "setup" | "studio" | "looper" | "journal") {
   if (appMode !== mode && engineRunning && (appMode === "studio" || appMode === "looper")) {
     looperRunning = false;
+    if (looperTimerId !== null) {
+      clearTimeout(looperTimerId);
+      looperTimerId = null;
+    }
     await invoke("stop_exercise_step");
+  }
+  if (bleedTimerId !== null) {
+    clearTimeout(bleedTimerId);
+    bleedTimerId = null;
   }
 
   appMode = mode;
+  dirtyStaticCanvas = true;
   $("mode-studio").classList.toggle("active", mode === "studio");
   $("mode-looper").classList.toggle("active", mode === "looper");
   $("mode-journal").classList.toggle("active", mode === "journal");
@@ -548,6 +585,10 @@ function updateStepperUI() {
 
 async function goToStep(stepIdx: number) {
   const clamped = Math.max(0, Math.min(STEP_META.length - 1, stepIdx));
+  if (bleedTimerId !== null) {
+    clearTimeout(bleedTimerId);
+    bleedTimerId = null;
+  }
   if (engineRunning && activeProfilerStage !== "Idle") {
     await invoke("set_profiler_stage", { stage: "Idle" });
     activeProfilerStage = "Idle";
@@ -605,6 +646,7 @@ async function startEngine(playWelcomeChord = true) {
     activeSampleRate = sr;
     completedSteps.add(0);
 
+    $("disconnect-banner").classList.add("hidden");
     const pill = $("btn-open-setup");
     pill.textContent = `${t("audio.ready")} · ${Math.round(sr / 1000)} kHz`;
     pill.className = "pill pill-btn pill-live";
@@ -642,12 +684,9 @@ async function setMonitoringMode(mode: "Off" | "ComfortReverbOnly" | "DryAndReve
 }
 
 function drawMeter(canvasId: string, rmsDbfs: number, isVoiced: boolean, showGate: boolean) {
-  const canvas = $<HTMLCanvasElement>(canvasId);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
+  const prep = prepareCanvas($<HTMLCanvasElement>(canvasId));
+  if (!prep) return;
+  const { ctx, w, h } = prep;
 
   const minDb = -72;
   const norm = Math.max(0, Math.min(1, (rmsDbfs - minDb) / -minDb));
@@ -673,12 +712,9 @@ function drawMeter(canvasId: string, rmsDbfs: number, isVoiced: boolean, showGat
 }
 
 function drawRangeMap(profile: VocalProfile | null, liveCenterMidi: number | null) {
-  const canvas = $<HTMLCanvasElement>("range-map-canvas");
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
+  const prep = prepareCanvas($<HTMLCanvasElement>("range-map-canvas"));
+  if (!prep) return;
+  const { ctx, w, h } = prep;
 
   const minMidi = 36;
   const maxMidi = 88;
@@ -781,13 +817,10 @@ function drawCorridorCanvas(
   liveCenterMidi: number | null,
   hideTraceNow: boolean
 ) {
-  const canvas = $<HTMLCanvasElement>(canvasId);
-  const ctx = canvas.getContext("2d");
-  if (!ctx || !spec) return;
-
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
+  if (!spec) return;
+  const prep = prepareCanvas($<HTMLCanvasElement>(canvasId));
+  if (!prep) return;
+  const { ctx, w, h } = prep;
 
   const totalBeats = Math.max(1, spec.sing_beats);
 
@@ -1034,7 +1067,14 @@ function renderExerciseSidebar() {
       btn.type = "button";
       btn.className = `ex-item ${selectedExercise?.id === ex.id ? "active" : ""}`;
       btn.dataset.exId = ex.id;
-      btn.innerHTML = `<span class="ex-item-title">${copy.title}</span><span class="ex-item-sub">${copy.phonetic}</span>`;
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "ex-item-title";
+      titleSpan.textContent = copy.title;
+      const subSpan = document.createElement("span");
+      subSpan.className = "ex-item-sub";
+      subSpan.textContent = copy.phonetic;
+      btn.appendChild(titleSpan);
+      btn.appendChild(subSpan);
       btn.addEventListener("click", () => {
         guidedActive = false;
         updateGuidedUI();
@@ -1120,6 +1160,7 @@ async function selectExercise(ex: ExerciseSpec) {
 
   await refreshChromaticPlan(ex);
   resetFeedbackUI();
+  dirtyStaticCanvas = true;
   if (engineRunning) await invoke("stop_exercise_step");
 }
 
@@ -1260,12 +1301,9 @@ async function setInspectorOpen(open: boolean) {
 }
 
 function drawHistogramCanvas(bins: number[], meanBias: number) {
-  const canvas = $<HTMLCanvasElement>("hist-canvas");
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
+  const prep = prepareCanvas($<HTMLCanvasElement>("hist-canvas"));
+  if (!prep) return;
+  const { ctx, w, h } = prep;
 
   const maxCount = Math.max(1, ...bins);
   const padB = 18;
@@ -1295,12 +1333,9 @@ function drawHistogramCanvas(bins: number[], meanBias: number) {
 }
 
 function drawFormantPad(ins: InspectorSnapshot) {
-  const canvas = $<HTMLCanvasElement>("formant-canvas");
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
+  const prep = prepareCanvas($<HTMLCanvasElement>("formant-canvas"));
+  if (!prep) return;
+  const { ctx, w, h } = prep;
 
   const xForF2 = (f2: number) => 16 + ((2600 - Math.max(700, Math.min(2600, f2))) / 1900) * (w - 32);
   const yForF1 = (f1: number) => 16 + ((Math.max(240, Math.min(920, f1)) - 240) / 680) * (h - 32);
@@ -1376,16 +1411,51 @@ function renderLooperPhraseList() {
   const list = $("looper-phrase-list");
   list.innerHTML = "";
   for (const p of melodyPhrases) {
+    const row = document.createElement("div");
+    row.className = "ex-item-row";
+
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `ex-item ${selectedMelody?.id === p.id ? "active" : ""}`;
-    btn.innerHTML = `<span class="ex-item-title">${p.title}</span><span class="ex-item-sub">${p.total_bars} · ${Math.round(p.default_bpm)} BPM</span>`;
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "ex-item-title";
+    titleSpan.textContent = p.title;
+    const subSpan = document.createElement("span");
+    subSpan.className = "ex-item-sub";
+    subSpan.textContent = `${p.total_bars} · ${Math.round(p.default_bpm)} BPM`;
+    btn.appendChild(titleSpan);
+    btn.appendChild(subSpan);
     btn.addEventListener("click", () => selectMelodyPhrase(p));
-    list.appendChild(btn);
+    row.appendChild(btn);
+
+    if (p.id.startsWith("custom-")) {
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "ex-del-btn";
+      del.title = t("lp.deleteCustom");
+      del.textContent = "✕";
+      del.addEventListener("click", async () => {
+        try {
+          await invoke("delete_melody_phrase", { phraseId: p.id });
+          if (selectedMelody?.id === p.id) selectedMelody = null;
+          await loadMelodyPhrases();
+        } catch (err) {
+          setStatus(`${err}`);
+        }
+      });
+      row.appendChild(del);
+    }
+
+    list.appendChild(row);
   }
 }
 
 async function selectMelodyPhrase(p: MelodyPhrase) {
+  if (looperTimerId !== null) {
+    clearTimeout(looperTimerId);
+    looperTimerId = null;
+  }
+  looperRunning = false;
   selectedMelody = p;
   looperStartBar = 1;
   looperEndBar = Math.min(2, p.total_bars);
@@ -1544,25 +1614,47 @@ async function refreshJournalUI() {
       );
       const vibText = e.vibrato_rate_hz > 0 ? ` · Vib ${e.vibrato_rate_hz.toFixed(1)} Hz` : "";
 
-      card.innerHTML = `
-        <div class="journal-entry-top">
-          <div>
-            <div class="journal-entry-title">${e.exercise_title}</div>
-            <div class="journal-entry-meta mono">
-              ${dateStr} · ${e.key_name} · ${Math.round(e.bpm)} BPM · ${Math.round(e.corridor_percent)}%${vibText}
-            </div>
-          </div>
-          <div class="journal-entry-actions">
-            <button class="btn btn-secondary btn-play-take" type="button" ${e.wav_filename ? "" : "disabled"}>
-              ${t("jn.play", { s: e.duration_secs.toFixed(1) })}
-            </button>
-            <button class="btn btn-ghost btn-del-take" type="button">${t("jn.delete")}</button>
-          </div>
-        </div>
-        <input class="journal-note-input" type="text" placeholder="${t("jn.notePlaceholder")}" value="${e.notes.replace(/"/g, "&quot;")}" />
-      `;
+      const top = document.createElement("div");
+      top.className = "journal-entry-top";
 
-      card.querySelector(".btn-play-take")?.addEventListener("click", async () => {
+      const info = document.createElement("div");
+      const titleEl = document.createElement("div");
+      titleEl.className = "journal-entry-title";
+      titleEl.textContent = e.exercise_title;
+      const metaEl = document.createElement("div");
+      metaEl.className = "journal-entry-meta mono";
+      metaEl.textContent = `${dateStr} · ${e.key_name} · ${Math.round(e.bpm)} BPM · ${Math.round(e.corridor_percent)}%${vibText}`;
+      info.appendChild(titleEl);
+      info.appendChild(metaEl);
+
+      const actions = document.createElement("div");
+      actions.className = "journal-entry-actions";
+      const playBtn = document.createElement("button");
+      playBtn.className = "btn btn-secondary btn-play-take";
+      playBtn.type = "button";
+      playBtn.disabled = !e.wav_filename;
+      playBtn.textContent = t("jn.play", { s: e.duration_secs.toFixed(1) });
+
+      const delBtn = document.createElement("button");
+      delBtn.className = "btn btn-ghost btn-del-take";
+      delBtn.type = "button";
+      delBtn.textContent = t("jn.delete");
+      actions.appendChild(playBtn);
+      actions.appendChild(delBtn);
+
+      top.appendChild(info);
+      top.appendChild(actions);
+
+      const noteInput = document.createElement("input");
+      noteInput.className = "journal-note-input";
+      noteInput.type = "text";
+      noteInput.placeholder = t("jn.notePlaceholder");
+      noteInput.value = e.notes;
+
+      card.appendChild(top);
+      card.appendChild(noteInput);
+
+      playBtn.addEventListener("click", async () => {
         try {
           if (!engineRunning) await startEngine(false);
           await invoke("play_journal_take", { id: e.id });
@@ -1571,13 +1663,12 @@ async function refreshJournalUI() {
         }
       });
 
-      card.querySelector(".btn-del-take")?.addEventListener("click", async () => {
+      delBtn.addEventListener("click", async () => {
         await invoke("delete_journal_entry", { id: e.id });
         await refreshJournalUI();
       });
 
-      const noteInput = card.querySelector<HTMLInputElement>(".journal-note-input");
-      noteInput?.addEventListener("change", async () => {
+      noteInput.addEventListener("change", async () => {
         await invoke("update_journal_notes", { id: e.id, notes: noteInput.value });
       });
 
@@ -1591,11 +1682,24 @@ async function refreshJournalUI() {
 // =========================================================================
 // 60 FPS POLLING LOOP
 // =========================================================================
-async function pollLoop() {
-  if (engineRunning) {
+async function pollLoop(now = performance.now()) {
+  if (document.hidden || now - lastPollMs < 16) {
+    requestAnimationFrame(pollLoop);
+    return;
+  }
+  lastPollMs = now;
+
+  if (engineRunning && appMode !== "journal") {
     try {
       const tSnap = await invoke<TelemetrySnapshot>("get_telemetry");
       activeProfilerStage = tSnap.profiler_stage;
+
+      if (tSnap.stream_error) {
+        $("disconnect-banner").classList.remove("hidden");
+        $("disconnect-detail").textContent = tSnap.stream_error;
+        const pill = $("btn-open-setup");
+        pill.className = "pill pill-btn pill-warn";
+      }
 
       if (appMode === "setup") {
         updateProfilerButtons();
@@ -1620,9 +1724,13 @@ async function pollLoop() {
         }
         if (tSnap.noise_floor_result) {
           const nf = tSnap.noise_floor_result;
-          noiseGateDbfs = nf.recommended_gate_dbfs;
-          $<HTMLInputElement>("slider-gate").value = nf.recommended_gate_dbfs.toFixed(1);
-          $("gate-val").textContent = `${nf.recommended_gate_dbfs.toFixed(1)} dBFS`;
+          const nfKey = `${nf.p95_dbfs.toFixed(2)}:${nf.recommended_gate_dbfs.toFixed(2)}`;
+          if (nfKey !== lastNoiseFloorKey) {
+            lastNoiseFloorKey = nfKey;
+            noiseGateDbfs = nf.recommended_gate_dbfs;
+            $<HTMLInputElement>("slider-gate").value = nf.recommended_gate_dbfs.toFixed(1);
+            $("gate-val").textContent = `${nf.recommended_gate_dbfs.toFixed(1)} dBFS`;
+          }
           const el = $("res-noise");
           el.classList.remove("hidden");
           el.className = "result-banner ok";
@@ -1650,11 +1758,15 @@ async function pollLoop() {
         }
         if (tSnap.latency_result) {
           const lr = tSnap.latency_result;
+          const latKey = `${lr.rtt_samples}:${lr.locked}:${lr.dry_monitor_allowed}`;
           const el = $("res-latency");
           el.classList.remove("hidden");
           if (lr.locked) {
-            dryMonitorAllowed = lr.dry_monitor_allowed;
-            updateMonitorButtons();
+            if (latKey !== lastLatencyKey) {
+              lastLatencyKey = latKey;
+              dryMonitorAllowed = lr.dry_monitor_allowed;
+              updateMonitorButtons();
+            }
             el.className = "result-banner ok";
             el.textContent = lr.dry_monitor_allowed
               ? t("s4.lockedDry", { ms: lr.rtt_ms.toFixed(1) })
@@ -1781,6 +1893,7 @@ async function pollLoop() {
             const singSecs = (selectedExercise.sing_beats * 60.0) / studioBpm;
             await invoke("replay_vocal_mirror", {
               durationSecs: Math.max(1.5, Math.min(20.0, singSecs + 0.3)),
+              preferLastPhrase: true,
             });
           }
         }
@@ -1795,6 +1908,29 @@ async function pollLoop() {
           $("insp-hnr-bar").style.width = `${Math.min(100, (ins.relative_hnr_db / 28.0) * 100)}%`;
           drawHistogramCanvas(ins.cent_histogram, ins.mean_bias_cents);
           drawFormantPad(ins);
+
+          if (ins.onset_count > 0 && ins.last_onset_timing_ms !== null) {
+            const lastMs = ins.last_onset_timing_ms;
+            $("insp-timing-last").textContent = `${lastMs >= 0 ? "+" : ""}${lastMs.toFixed(0)} ms`;
+            const pct = Math.max(4, Math.min(96, 50 + (lastMs / 150) * 46));
+            $("insp-timing-dot").style.left = `${pct}%`;
+            const meanMs = ins.mean_onset_timing_ms;
+            const dirKey =
+              meanMs < -12
+                ? "insp.timingEarly"
+                : meanMs > 18
+                  ? "insp.timingLate"
+                  : "insp.timingOnBeat";
+            $("insp-timing-mean").textContent = t("insp.timingMean", {
+              val: `${meanMs >= 0 ? "+" : ""}${meanMs.toFixed(0)}`,
+              dir: t(dirKey),
+              n: ins.onset_count,
+            });
+          } else {
+            $("insp-timing-last").textContent = "-- ms";
+            $("insp-timing-dot").style.left = "50%";
+            $("insp-timing-mean").textContent = t("insp.timingIdle");
+          }
         }
       } else if (appMode === "looper") {
         const lesson = await invoke<LessonStateSnapshot>("get_lesson_state");
@@ -1834,7 +1970,9 @@ async function pollLoop() {
                 : "--";
           }
           if (looperRunning && looperContinuous) {
-            setTimeout(() => {
+            if (looperTimerId !== null) clearTimeout(looperTimerId);
+            looperTimerId = window.setTimeout(() => {
+              looperTimerId = null;
               if (appMode === "looper" && looperRunning) triggerLooperRun();
             }, 650);
           }
@@ -1844,7 +1982,8 @@ async function pollLoop() {
     } catch {
       // Ignore transient poll errors
     }
-  } else {
+  } else if (!engineRunning && dirtyStaticCanvas) {
+    dirtyStaticCanvas = false;
     if (appMode === "setup" && currentStep === 7) {
       drawRangeMap(latestProfile, null);
     } else if (appMode === "studio" && selectedExercise) {
@@ -1894,6 +2033,17 @@ function wireEvents() {
     setAppMode("setup");
     goToStep(0);
   });
+  $("btn-disconnect-reconnect").addEventListener("click", async () => {
+    await refreshDevices();
+    await startEngine(false);
+  });
+  $("btn-disconnect-setup").addEventListener("click", async () => {
+    await setAppMode("setup");
+    await goToStep(0);
+  });
+  window.addEventListener("resize", () => {
+    dirtyStaticCanvas = true;
+  });
 
   $("btn-guided-start").addEventListener("click", startGuidedSession);
   $("btn-guided-next").addEventListener("click", advanceGuidedExercise);
@@ -1906,6 +2056,7 @@ function wireEvents() {
 
   $("btn-cal-noise").addEventListener("click", async () => {
     if (!engineRunning) return;
+    lastNoiseFloorKey = "";
     const el = $("res-noise");
     el.classList.remove("hidden");
     el.className = "result-banner";
@@ -1921,12 +2072,15 @@ function wireEvents() {
 
   $("btn-cal-bleed").addEventListener("click", async () => {
     if (!engineRunning) return;
+    if (bleedTimerId !== null) clearTimeout(bleedTimerId);
     const el = $("res-bleed");
     el.classList.remove("hidden");
     el.className = "result-banner";
     el.textContent = t("s3.p1");
     await invoke("start_bleed_baseline");
-    setTimeout(async () => {
+    bleedTimerId = window.setTimeout(async () => {
+      bleedTimerId = null;
+      if (!engineRunning || appMode !== "setup" || currentStep !== 2) return;
       el.textContent = t("s3.p2");
       await invoke("run_bleed_playback_test");
     }, 1150);
@@ -1934,6 +2088,7 @@ function wireEvents() {
 
   $("btn-cal-latency").addEventListener("click", async () => {
     if (!engineRunning) return;
+    lastLatencyKey = "";
     const el = $("res-latency");
     el.classList.remove("hidden");
     el.className = "result-banner";
@@ -1942,7 +2097,9 @@ function wireEvents() {
   });
 
   $("btn-test-mirror").addEventListener("click", () => {
-    if (engineRunning) invoke("replay_vocal_mirror", { durationSecs: 4.0 });
+    if (engineRunning) {
+      invoke("replay_vocal_mirror", { durationSecs: 4.0, preferLastPhrase: false });
+    }
   });
 
   document.querySelectorAll("#monitor-mode-group .seg-btn").forEach((btn) => {
@@ -1962,6 +2119,10 @@ function wireEvents() {
     completedSteps.delete(5);
     completedSteps.delete(6);
     completedSteps.delete(7);
+    $("prof-archetype").textContent = t("s8.unprofiled");
+    $("stat-speaking").textContent = "--";
+    $("stat-range").textContent = "--";
+    $("stat-bridge").textContent = "--";
     if (engineRunning) await invoke("clear_profiler");
     goToStep(4);
   });
@@ -2034,6 +2195,7 @@ function wireEvents() {
     const singSecs = (selectedExercise.sing_beats * 60.0) / studioBpm;
     await invoke("replay_vocal_mirror", {
       durationSecs: Math.max(2.0, Math.min(20.0, singSecs + 0.3)),
+      preferLastPhrase: true,
     });
   });
   $("btn-studio-save-take").addEventListener("click", () => saveCurrentTakeToJournal("studio"));
@@ -2059,6 +2221,8 @@ function wireEvents() {
       await selectMelodyPhrase(imported);
     } catch (err) {
       setStatus(`${err}`);
+    } finally {
+      (e.target as HTMLInputElement).value = "";
     }
   });
 
@@ -2093,14 +2257,23 @@ function wireEvents() {
   $("btn-looper-play").addEventListener("click", triggerLooperRun);
   $("btn-looper-stop").addEventListener("click", async () => {
     looperRunning = false;
+    if (looperTimerId !== null) {
+      clearTimeout(looperTimerId);
+      looperTimerId = null;
+    }
     if (engineRunning) await invoke("stop_exercise_step");
   });
   $("btn-looper-mirror").addEventListener("click", async () => {
     if (!engineRunning || !looperActiveSpec) return;
     looperRunning = false;
+    if (looperTimerId !== null) {
+      clearTimeout(looperTimerId);
+      looperTimerId = null;
+    }
     const singSecs = (looperActiveSpec.sing_beats * 60.0) / looperBpm;
     await invoke("replay_vocal_mirror", {
       durationSecs: Math.max(2.0, Math.min(25.0, singSecs + 0.3)),
+      preferLastPhrase: true,
     });
   });
   $("btn-looper-save").addEventListener("click", () => saveCurrentTakeToJournal("looper"));
@@ -2108,7 +2281,14 @@ function wireEvents() {
   $("btn-journal-refresh").addEventListener("click", refreshJournalUI);
 
   window.addEventListener("keydown", (e) => {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLSelectElement ||
+      e.target instanceof HTMLTextAreaElement ||
+      (e.target as HTMLElement | null)?.isContentEditable
+    ) {
+      return;
+    }
     if (appMode === "setup") {
       if (e.key === "ArrowRight" && currentStep < STEP_META.length - 1 && (currentStep > 0 || engineRunning)) {
         goToStep(currentStep + 1);
@@ -2118,13 +2298,13 @@ function wireEvents() {
         e.preventDefault();
         invoke("play_i_chord", { rootMidi: 60, durationBeats: 2.0, bpm: 92.0 });
       } else if (e.key.toLowerCase() === "m" && engineRunning) {
-        invoke("replay_vocal_mirror", { durationSecs: 4.0 });
+        invoke("replay_vocal_mirror", { durationSecs: 4.0, preferLastPhrase: false });
       }
     } else if (appMode === "studio") {
       if (e.code === "Space") {
         e.preventDefault();
         startActivePhrase(false);
-      } else if (e.key === "Escape") {
+      } else if (e.key === "Escape" && engineRunning) {
         invoke("stop_exercise_step");
       } else if (e.key.toLowerCase() === "m") {
         $("btn-studio-mirror").click();
@@ -2141,7 +2321,11 @@ function wireEvents() {
         triggerLooperRun();
       } else if (e.key === "Escape") {
         looperRunning = false;
-        invoke("stop_exercise_step");
+        if (looperTimerId !== null) {
+          clearTimeout(looperTimerId);
+          looperTimerId = null;
+        }
+        if (engineRunning) invoke("stop_exercise_step");
       } else if (e.key.toLowerCase() === "m") {
         $("btn-looper-mirror").click();
       }
@@ -2161,6 +2345,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       savedCalibration = savedCal;
       noiseGateDbfs = savedCal.noise_gate_dbfs;
       dryMonitorAllowed = savedCal.dry_monitor_allowed;
+      currentMonitorMode = savedCal.comfort_reverb_enabled ? "ComfortReverbOnly" : "Off";
       $<HTMLInputElement>("slider-gate").value = noiseGateDbfs.toFixed(1);
       $("gate-val").textContent = `${noiseGateDbfs.toFixed(1)} dBFS`;
     }

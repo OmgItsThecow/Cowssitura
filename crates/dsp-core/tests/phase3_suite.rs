@@ -33,7 +33,7 @@ fn synth_formant_vowel(
     let (mut y1_1, mut y2_1) = (0.0_f64, 0.0_f64);
     let (mut y1_2, mut y2_2) = (0.0_f64, 0.0_f64);
 
-    for i in 0..len {
+    for (i, slot) in out.iter_mut().enumerate() {
         let exc = if i % period == 0 { 1.0_f64 } else { 0.0_f64 };
         let s1 = exc - a1_1 * y1_1 - a2_1 * y2_1;
         y2_1 = y1_1;
@@ -43,7 +43,7 @@ fn synth_formant_vowel(
         y2_2 = y1_2;
         y1_2 = s2;
 
-        out[i] = s2 as f32;
+        *slot = s2 as f32;
     }
 
     // Normalize
@@ -139,4 +139,48 @@ fn smf_parser_and_bar_loop_slicing_work_deterministically() {
     assert_eq!(root, 58); // C4 (60) - 2 = Bb3 (58)
     assert!(!spec.segments.is_empty());
     assert!(spec.segments.iter().all(|s| s.start_beat >= 0.0 && s.start_beat < 8.0));
+}
+
+#[test]
+fn smf_parser_assigns_unique_ids_and_respects_time_signature() {
+    use dsp_core::midi_looper::parse_smf_bytes;
+
+    // Minimal Format 0 SMF with 3/4 time signature (FF 58 04 03 02 18 08) and 1 note (C4)
+    let smf_a: Vec<u8> = vec![
+        b'M', b'T', b'h', b'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        b'M', b'T', b'r', b'k', 0, 0, 0, 20,
+        0x00, 0xFF, 0x58, 0x04, 0x03, 0x02, 0x18, 0x08, // 3/4 time
+        0x00, 0x90, 60, 100, // NoteOn C4
+        0x60, 0x80, 60, 0,   // NoteOff C4
+        0x00, 0xFF, 0x2F, 0x00, // End of track
+    ];
+    // Same note count (1 note), different pitch (D4)
+    let mut smf_b = smf_a.clone();
+    smf_b[32] = 62;
+    smf_b[36] = 62;
+
+    let p_a = parse_smf_bytes(&smf_a, "Waltz A".into()).expect("parse smf_a");
+    let p_b = parse_smf_bytes(&smf_b, "Waltz B".into()).expect("parse smf_b");
+
+    assert_eq!(p_a.beats_per_bar, 3);
+    assert_ne!(p_a.id, p_b.id, "Distinct MIDI files must get distinct IDs");
+}
+
+#[test]
+fn timing_stats_tracks_mean_and_filters_outliers() {
+    use dsp_core::inspector::TimingStats;
+
+    let mut stats = TimingStats::default();
+    stats.push(-20.0);
+    stats.push(30.0);
+    stats.push(10.0);
+    stats.push(500.0); // outlier > 350 ms ignored
+
+    assert_eq!(stats.count(), 3);
+    assert_eq!(stats.last_ms(), Some(10.0));
+    assert!((stats.mean_ms() - (20.0 / 3.0)).abs() < 0.01);
+
+    stats.reset();
+    assert_eq!(stats.count(), 0);
+    assert_eq!(stats.last_ms(), None);
 }

@@ -10,7 +10,7 @@ use dsp_core::exercise::{
     builtin_exercises, generate_chromatic_plan, ChromaticStep, ExerciseSpec,
 };
 use dsp_core::inspector::InspectorSnapshot;
-use dsp_core::midi_looper::{builtin_melody_phrases, parse_smf_bytes, MelodyPhrase};
+use dsp_core::midi_looper::{builtin_melody_phrases, MelodyPhrase};
 use dsp_core::profiler::{VocalProfile, VoiceArchetype};
 use tauri::{Manager, State};
 
@@ -233,13 +233,36 @@ fn import_midi_bytes(
     title: String,
     bytes: Vec<u8>,
 ) -> Result<MelodyPhrase, String> {
-    let phrase = parse_smf_bytes(&bytes, title)?;
+    let phrase = {
+        let store = state.journal.lock().map_err(|e| e.to_string())?;
+        store
+            .save_custom_midi(&title, &bytes)
+            .map_err(|e| e.to_string())?
+    };
     let mut guard = state.melody_phrases.lock().map_err(|e| e.to_string())?;
+    guard.retain(|p| p.id != phrase.id);
     guard.push(phrase.clone());
     Ok(phrase)
 }
 
 #[tauri::command]
+fn delete_melody_phrase(state: State<'_, AppState>, phrase_id: String) -> Result<(), String> {
+    if !phrase_id.starts_with("custom-") {
+        return Err("Built-in phrases cannot be deleted.".to_string());
+    }
+    {
+        let store = state.journal.lock().map_err(|e| e.to_string())?;
+        store
+            .delete_custom_midi(&phrase_id)
+            .map_err(|e| e.to_string())?;
+    }
+    let mut guard = state.melody_phrases.lock().map_err(|e| e.to_string())?;
+    guard.retain(|p| p.id != phrase_id);
+    Ok(())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn start_melody_loop(
     state: State<'_, AppState>,
     phrase_id: String,
@@ -315,7 +338,7 @@ fn save_journal_take(
     let take = {
         let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
         if let Some(engine) = eng.as_mut() {
-            engine.capture_latest_take(duration_secs).ok()
+            engine.capture_latest_take(duration_secs, true).ok()
         } else {
             None
         }
@@ -378,7 +401,11 @@ fn set_monitoring_mode(
 ) -> Result<MonitoringMode, String> {
     let mut guard = state.engine.lock().map_err(|e| e.to_string())?;
     if let Some(engine) = guard.as_mut() {
-        Ok(engine.set_monitoring_mode(mode))
+        let actual = engine.set_monitoring_mode(mode);
+        if let Ok(store) = state.journal.lock() {
+            let _ = store.save_calibration(engine.calibration());
+        }
+        Ok(actual)
     } else {
         Ok(MonitoringMode::Off)
     }
@@ -514,9 +541,10 @@ fn play_breath_count(state: State<'_, AppState>, beats: u32, bpm: f32) -> Result
 fn play_note_preview(state: State<'_, AppState>, key: i32) -> Result<(), String> {
     let mut guard = state.engine.lock().map_err(|e| e.to_string())?;
     if let Some(engine) = guard.as_mut() {
-        engine.send_rt(AudioRtCommand::PlayNoteOn {
+        engine.send_rt(AudioRtCommand::PlayNotePreview {
             channel: CH_PIANO,
             key,
+            duration_secs: 0.65,
             velocity: 92,
         });
     }
@@ -524,10 +552,14 @@ fn play_note_preview(state: State<'_, AppState>, key: i32) -> Result<(), String>
 }
 
 #[tauri::command]
-fn replay_vocal_mirror(state: State<'_, AppState>, duration_secs: f32) -> Result<(), String> {
+fn replay_vocal_mirror(
+    state: State<'_, AppState>,
+    duration_secs: f32,
+    prefer_last_phrase: Option<bool>,
+) -> Result<(), String> {
     let mut guard = state.engine.lock().map_err(|e| e.to_string())?;
     if let Some(engine) = guard.as_mut() {
-        engine.replay_vocal_mirror(duration_secs);
+        engine.replay_vocal_mirror(duration_secs, prefer_last_phrase.unwrap_or(false));
     }
     Ok(())
 }
@@ -546,12 +578,14 @@ pub fn run() {
                     .expect("fallback dir")
             });
             let restored_profile = store.load_vocal_profile();
+            let mut phrases = builtin_melody_phrases();
+            phrases.extend(store.load_custom_midis());
 
             app.manage(AppState {
                 engine: Mutex::new(None),
                 saved_profile: Mutex::new(restored_profile),
                 journal: Mutex::new(store),
-                melody_phrases: Mutex::new(builtin_melody_phrases()),
+                melody_phrases: Mutex::new(phrases),
             });
             Ok(())
         })
@@ -572,6 +606,7 @@ pub fn run() {
             stop_exercise_step,
             list_melody_phrases,
             import_midi_bytes,
+            delete_melody_phrase,
             start_melody_loop,
             preview_melody_slice,
             get_journal_dir,

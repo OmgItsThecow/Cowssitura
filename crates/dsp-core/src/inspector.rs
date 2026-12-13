@@ -36,6 +36,12 @@ pub struct InspectorSnapshot {
     pub cent_histogram: [u32; 11],
     /// Mean signed cent bias across the session/phrase (`< 0` flat tendency, `> 0` sharp).
     pub mean_bias_cents: f32,
+    /// Most recent vowel-on-the-beat onset timing error in ms (`< 0` early, `> 0` late).
+    pub last_onset_timing_ms: Option<f32>,
+    /// Mean signed vowel-on-the-beat onset timing error in ms.
+    pub mean_onset_timing_ms: f32,
+    /// Number of voiced vowel onsets measured against target beat markers.
+    pub onset_count: u64,
 }
 
 impl Default for InspectorSnapshot {
@@ -51,6 +57,9 @@ impl Default for InspectorSnapshot {
             vibrato_extent_cents: 0.0,
             cent_histogram: [0; 11],
             mean_bias_cents: 0.0,
+            last_onset_timing_ms: None,
+            mean_onset_timing_ms: 0.0,
+            onset_count: 0,
         }
     }
 }
@@ -99,6 +108,47 @@ impl CentHistogram {
         } else {
             (self.sum_cents / self.count as f64) as f32
         }
+    }
+}
+
+/// Accumulates vowel-on-the-beat onset timing errors in milliseconds.
+#[derive(Debug, Default, Clone)]
+pub struct TimingStats {
+    sum_ms: f64,
+    count: u64,
+    last_ms: Option<f32>,
+}
+
+impl TimingStats {
+    pub fn reset(&mut self) {
+        self.sum_ms = 0.0;
+        self.count = 0;
+        self.last_ms = None;
+    }
+
+    pub fn push(&mut self, error_ms: f32) {
+        if !error_ms.is_finite() || error_ms.abs() > 350.0 {
+            return;
+        }
+        self.sum_ms += error_ms as f64;
+        self.count += 1;
+        self.last_ms = Some(error_ms);
+    }
+
+    pub fn last_ms(&self) -> Option<f32> {
+        self.last_ms
+    }
+
+    pub fn mean_ms(&self) -> f32 {
+        if self.count == 0 {
+            0.0
+        } else {
+            (self.sum_ms / self.count as f64) as f32
+        }
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count
     }
 }
 
@@ -202,18 +252,18 @@ pub fn estimate_lpc_formants(
     let bins = ((MAX_F - MIN_F) / STEP_HZ) as usize + 1;
     let mut env = vec![0.0_f64; bins];
 
-    for b in 0..bins {
+    for (b, slot) in env.iter_mut().enumerate() {
         let f = MIN_F + b as f64 * STEP_HZ;
         let omega = 2.0 * std::f64::consts::PI * f / eff_sr as f64;
         let mut re = 1.0_f64;
         let mut im = 0.0_f64;
-        for m in 1..=ORDER {
+        for (m, &coeff) in a.iter().enumerate().skip(1) {
             let ang = omega * m as f64;
-            re += a[m] * ang.cos();
-            im -= a[m] * ang.sin();
+            re += coeff * ang.cos();
+            im -= coeff * ang.sin();
         }
         let mag_sq = (re * re + im * im).max(1.0e-12);
-        env[b] = -mag_sq.ln(); // Proportional to 2 * ln(1 / |A(e^jw)|)
+        *slot = -mag_sq.ln(); // Proportional to 2 * ln(1 / |A(e^jw)|)
     }
 
     // 6. Pick local maxima separated by >= 180 Hz inside physiological F1/F2 bounds

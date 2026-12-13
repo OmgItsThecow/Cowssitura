@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dsp_core::calibration::CalibrationProfile;
+use dsp_core::midi_looper::{parse_smf_bytes, MelodyPhrase};
 use dsp_core::profiler::VocalProfile;
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +46,7 @@ impl OfflineJournalStore {
     pub fn open(root_dir: impl AsRef<Path>) -> Result<Self> {
         let root = root_dir.as_ref().to_path_buf();
         fs::create_dir_all(root.join("takes"))?;
+        fs::create_dir_all(root.join("phrases"))?;
         Ok(Self { root_dir: root })
     }
 
@@ -94,6 +96,79 @@ impl OfflineJournalStore {
         self.root_dir.join("calibration.json")
     }
 
+    fn phrases_index_path(&self) -> PathBuf {
+        self.root_dir.join("phrases.json")
+    }
+
+    fn safe_phrase_path(&self, fname: &str) -> Result<PathBuf> {
+        let file_name = Path::new(fname)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty() && *n == fname)
+            .ok_or_else(|| AudioEngineError::InvalidState("Invalid phrase filename".into()))?;
+        Ok(self.root_dir.join("phrases").join(file_name))
+    }
+
+    /// Parse and persist an imported `.mid` file so it remains available across restarts.
+    pub fn save_custom_midi(&self, title: &str, bytes: &[u8]) -> Result<MelodyPhrase> {
+        let phrase =
+            parse_smf_bytes(bytes, title.to_string()).map_err(AudioEngineError::InvalidState)?;
+        let fname = format!("{}.mid", phrase.id);
+        let path = self.safe_phrase_path(&fname)?;
+        fs::write(path, bytes)?;
+
+        let mut metas = self.read_phrase_index();
+        metas.retain(|m| m.id != phrase.id);
+        metas.push(SavedMidiMeta {
+            id: phrase.id.clone(),
+            title: phrase.title.clone(),
+            filename: fname,
+        });
+        let json = serde_json::to_string_pretty(&metas)
+            .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
+        fs::write(self.phrases_index_path(), json)?;
+        Ok(phrase)
+    }
+
+    /// Load all persisted custom `.mid` phrases from disk.
+    pub fn load_custom_midis(&self) -> Vec<MelodyPhrase> {
+        let mut out = Vec::new();
+        for meta in self.read_phrase_index() {
+            let Ok(path) = self.safe_phrase_path(&meta.filename) else {
+                continue;
+            };
+            let Ok(bytes) = fs::read(path) else {
+                continue;
+            };
+            if let Ok(phrase) = parse_smf_bytes(&bytes, meta.title) {
+                out.push(phrase);
+            }
+        }
+        out
+    }
+
+    /// Delete a persisted custom `.mid` phrase and its `.mid` file.
+    pub fn delete_custom_midi(&self, id: &str) -> Result<()> {
+        let mut metas = self.read_phrase_index();
+        if let Some(pos) = metas.iter().position(|m| m.id == id) {
+            let removed = metas.remove(pos);
+            if let Ok(path) = self.safe_phrase_path(&removed.filename) {
+                let _ = fs::remove_file(path);
+            }
+            let json = serde_json::to_string_pretty(&metas)
+                .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
+            fs::write(self.phrases_index_path(), json)?;
+        }
+        Ok(())
+    }
+
+    fn read_phrase_index(&self) -> Vec<SavedMidiMeta> {
+        let Ok(raw) = fs::read_to_string(self.phrases_index_path()) else {
+            return Vec::new();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
     pub fn load_vocal_profile(&self) -> Option<VocalProfile> {
         let raw = fs::read_to_string(self.profile_path()).ok()?;
         serde_json::from_str(&raw).ok()
@@ -125,7 +200,7 @@ impl OfflineJournalStore {
         }
         let raw = fs::read_to_string(path)?;
         let mut entries: Vec<JournalEntry> = serde_json::from_str(&raw).unwrap_or_default();
-        entries.sort_by(|a, b| b.timestamp_unix.cmp(&a.timestamp_unix));
+        entries.sort_by_key(|a| std::cmp::Reverse(a.timestamp_unix));
         Ok(entries)
     }
 
@@ -179,13 +254,24 @@ impl OfflineJournalStore {
         Ok(())
     }
 
+    fn safe_take_path(&self, fname: &str) -> Result<PathBuf> {
+        let file_name = Path::new(fname)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty() && *n == fname)
+            .ok_or_else(|| AudioEngineError::InvalidState("Invalid take filename".into()))?;
+        Ok(self.root_dir.join("takes").join(file_name))
+    }
+
     /// Delete a journal entry and its associated WAV snippet if present.
     pub fn delete_entry(&self, id: &str) -> Result<()> {
         let mut entries = self.list_entries()?;
         if let Some(pos) = entries.iter().position(|x| x.id == id) {
             let removed = entries.remove(pos);
             if let Some(fname) = removed.wav_filename {
-                let _ = fs::remove_file(self.root_dir.join("takes").join(fname));
+                if let Ok(path) = self.safe_take_path(&fname) {
+                    let _ = fs::remove_file(path);
+                }
             }
             self.write_entries(&entries)?;
         }
@@ -202,7 +288,7 @@ impl OfflineJournalStore {
         let fname = entry
             .wav_filename
             .ok_or_else(|| AudioEngineError::InvalidState("Entry has no saved WAV snippet".into()))?;
-        let path = self.root_dir.join("takes").join(fname);
+        let path = self.safe_take_path(&fname)?;
 
         let mut reader = hound::WavReader::open(path)
             .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
@@ -234,6 +320,13 @@ impl OfflineJournalStore {
             ref_right,
         })
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedMidiMeta {
+    id: String,
+    title: String,
+    filename: String,
 }
 
 fn entries_nonce() -> u32 {

@@ -14,7 +14,7 @@ use dsp_core::dynamics::{DynamicsConfig, PitchVolumeCoupler};
 use dsp_core::exercise::{evaluate_phrase, ExerciseSpec, PhraseFeedback, PhrasePoint};
 use dsp_core::inspector::{
     clarity_to_relative_hnr_db, estimate_lpc_formants, CentHistogram, InspectorSnapshot,
-    LPC_MAX_F0_HZ,
+    TimingStats, LPC_MAX_F0_HZ,
 };
 use dsp_core::mpm::{MpmConfig, MpmDetector};
 use dsp_core::onset::{OnsetConfig, OnsetTracker};
@@ -146,6 +146,7 @@ pub struct TelemetrySnapshot {
     pub latency_result: Option<LatencyCalibration>,
     pub vocal_profile: Option<VocalProfile>,
     pub monitoring_mode: MonitoringMode,
+    pub stream_error: Option<String>,
 }
 
 impl Default for TelemetrySnapshot {
@@ -176,6 +177,7 @@ impl Default for TelemetrySnapshot {
             latency_result: None,
             vocal_profile: None,
             monitoring_mode: MonitoringMode::ComfortReverbOnly,
+            stream_error: None,
         }
     }
 }
@@ -206,16 +208,24 @@ pub struct DspWorkerHandle {
     pub telemetry: Arc<RwLock<TelemetrySnapshot>>,
     pub lesson_state: Arc<RwLock<LessonStateSnapshot>>,
     pub inspector_state: Arc<RwLock<InspectorSnapshot>>,
+    stream_error: Arc<RwLock<Option<String>>>,
     running: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
 
 impl DspWorkerHandle {
     pub fn snapshot(&self) -> TelemetrySnapshot {
-        self.telemetry
+        let mut snap = self
+            .telemetry
             .read()
             .map(|g| g.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Ok(err_guard) = self.stream_error.read() {
+            if err_guard.is_some() {
+                snap.stream_error = err_guard.clone();
+            }
+        }
+        snap
     }
 
     pub fn lesson_snapshot(&self) -> LessonStateSnapshot {
@@ -254,6 +264,7 @@ struct ActiveLessonTracker {
     start_sample: u64,
     trace: Vec<PhrasePoint>,
     finalized: bool,
+    review_published: bool,
     feedback: Option<PhraseFeedback>,
 }
 
@@ -264,6 +275,7 @@ pub fn spawn_dsp_worker(
     mut cmd_rx: Consumer<WorkerCommand>,
     sample_clock: Arc<AtomicU64>,
     monitoring_mode_state: Arc<RwLock<MonitoringMode>>,
+    stream_error: Arc<RwLock<Option<String>>>,
 ) -> DspWorkerHandle {
     let telemetry = Arc::new(RwLock::new(TelemetrySnapshot::default()));
     let lesson_state = Arc::new(RwLock::new(LessonStateSnapshot::default()));
@@ -273,6 +285,7 @@ pub fn spawn_dsp_worker(
     let t_clone = Arc::clone(&telemetry);
     let l_clone = Arc::clone(&lesson_state);
     let i_clone = Arc::clone(&inspector_state);
+    let e_clone = Arc::clone(&stream_error);
     let r_clone = Arc::clone(&running);
 
     let join = thread::Builder::new()
@@ -296,6 +309,7 @@ pub fn spawn_dsp_worker(
             let mut active_lesson: Option<ActiveLessonTracker> = None;
             let mut inspector_enabled = false;
             let mut cent_hist = CentHistogram::default();
+            let mut timing_stats = TimingStats::default();
             let mut lpc_frame_skip: u32 = 0;
 
             let mut capture = CaptureTask::None;
@@ -303,6 +317,7 @@ pub fn spawn_dsp_worker(
             let mut last_scoop_cents: Option<f32> = None;
 
             let mut window = vec![0.0_f32; MPM_WINDOW_SIZE];
+            let mut hop_buf = [0.0_f32; MPM_HOP_SIZE];
             let mut hop_accum = 0usize;
             let mut total_processed: u64 = 0;
 
@@ -396,6 +411,7 @@ pub fn spawn_dsp_worker(
                                 start_sample,
                                 trace: Vec::with_capacity(1024),
                                 finalized: false,
+                                review_published: false,
                                 feedback: None,
                             });
                             if let Ok(mut ls) = l_clone.write() {
@@ -426,9 +442,13 @@ pub fn spawn_dsp_worker(
                         }
                         WorkerCommand::ResetInspectorHistogram => {
                             cent_hist.reset();
+                            timing_stats.reset();
                             if let Ok(mut ins) = i_clone.write() {
                                 ins.cent_histogram = [0; 11];
                                 ins.mean_bias_cents = 0.0;
+                                ins.last_onset_timing_ms = None;
+                                ins.mean_onset_timing_ms = 0.0;
+                                ins.onset_count = 0;
                             }
                         }
                     }
@@ -437,9 +457,7 @@ pub fn spawn_dsp_worker(
                 let mut drained_any = false;
                 while let Ok(sample) = mic_rx.pop() {
                     drained_any = true;
-                    // Shift sliding window efficiently (2048 f32 copy = 8 KB in L1 cache)
-                    window.copy_within(1.., 0);
-                    window[MPM_WINDOW_SIZE - 1] = sample;
+                    hop_buf[hop_accum] = sample;
                     hop_accum += 1;
                     total_processed += 1;
 
@@ -486,11 +504,57 @@ pub fn spawn_dsp_worker(
 
                     if hop_accum >= MPM_HOP_SIZE {
                         hop_accum = 0;
+                        window.copy_within(MPM_HOP_SIZE.., 0);
+                        window[MPM_WINDOW_SIZE - MPM_HOP_SIZE..].copy_from_slice(&hop_buf);
                         let pf = mpm.analyze(&window);
                         let vs = vibrato.push(pf.midi);
-                        let os = onset.process(total_processed, pf.clarity, pf.midi, None);
+
+                        let expected_beat_sample = active_lesson
+                            .as_ref()
+                            .filter(|l| !l.finalized)
+                            .and_then(|lesson| {
+                                let now_sample = sample_clock.load(Ordering::Relaxed);
+                                let spb =
+                                    (sample_rate as f64 * 60.0) / lesson.bpm.max(30.0) as f64;
+                                let sing_start_sample = lesson.start_sample
+                                    + ((lesson.exercise.context_beats as f64
+                                        + lesson.breath_beats as f64)
+                                        * spb)
+                                        .round() as u64;
+                                let sing_beat =
+                                    (now_sample as i64 - sing_start_sample as i64) as f64 / spb;
+                                if !(-0.5..=lesson.exercise.sing_beats as f64 + 0.5)
+                                    .contains(&sing_beat)
+                                {
+                                    return None;
+                                }
+                                let nearest_seg = lesson.exercise.segments.iter().min_by(|a, b| {
+                                    let da = (a.start_beat as f64 - sing_beat).abs();
+                                    let db = (b.start_beat as f64 - sing_beat).abs();
+                                    da.total_cmp(&db)
+                                })?;
+                                if (nearest_seg.start_beat as f64 - sing_beat).abs() > 0.85 {
+                                    return None;
+                                }
+                                let target_clock = sing_start_sample
+                                    + (nearest_seg.start_beat as f64 * spb).round() as u64;
+                                let delta = target_clock as i64 - now_sample as i64;
+                                Some((total_processed as i64 + delta).max(0) as u64)
+                            });
+
+                        let os = onset.process(
+                            total_processed,
+                            pf.clarity,
+                            pf.midi,
+                            expected_beat_sample,
+                        );
                         let cm = coupler.push(pf.midi, pf.rms_dbfs);
 
+                        if let Some(ev) = os.onset_event {
+                            if let Some(err_ms) = ev.timing_error_ms {
+                                timing_stats.push(err_ms);
+                            }
+                        }
                         if let Some(sc) = os.scoop_measurement {
                             last_scoop_cents = Some(sc.scoop_cents);
                         }
@@ -557,6 +621,7 @@ pub fn spawn_dsp_worker(
                             snap.profiler_low_samples = profiler.low_count();
                             snap.profiler_high_samples = profiler.high_count();
                             snap.monitoring_mode = mode;
+                            snap.stream_error = e_clone.read().ok().and_then(|g| g.clone());
                         }
 
                         // Advance active 4-Step Studio Lesson timeline & record phrase trace
@@ -571,6 +636,7 @@ pub fn spawn_dsp_worker(
                             let sing_end = sing_start + lesson.exercise.sing_beats;
                             let sing_beat = elapsed_beats - sing_start;
 
+                            let mut new_point: Option<PhrasePoint> = None;
                             let (stage, breath_beat_num) = if elapsed_beats < ctx_b {
                                 (LessonStage::Contextualize, 0)
                             } else if elapsed_beats < sing_start {
@@ -578,7 +644,7 @@ pub fn spawn_dsp_worker(
                                     .min(lesson.breath_beats.max(1));
                                 (LessonStage::AudiateBreathe, b)
                             } else if elapsed_beats <= sing_end {
-                                lesson.trace.push(PhrasePoint {
+                                let pt = PhrasePoint {
                                     beat: sing_beat.clamp(0.0, lesson.exercise.sing_beats),
                                     raw_midi: pf.midi,
                                     center_midi: vs.center_midi,
@@ -588,7 +654,9 @@ pub fn spawn_dsp_worker(
                                     is_vibrato_active: vs.is_vibrato_active,
                                     vibrato_rate_hz: vs.rate_hz,
                                     vibrato_extent_cents: vs.extent_cents,
-                                });
+                                };
+                                lesson.trace.push(pt);
+                                new_point = Some(pt);
                                 (LessonStage::Sing, 0)
                             } else {
                                 if !lesson.finalized {
@@ -604,13 +672,20 @@ pub fn spawn_dsp_worker(
                                 (LessonStage::Review, 0)
                             };
 
-                            if let Ok(mut ls) = l_clone.write() {
-                                ls.stage = stage;
-                                ls.elapsed_beats = elapsed_beats;
-                                ls.sing_beat = sing_beat;
-                                ls.breath_beat_num = breath_beat_num;
-                                ls.trace = lesson.trace.clone();
-                                ls.feedback = lesson.feedback.clone();
+                            if stage != LessonStage::Review || !lesson.review_published {
+                                if let Ok(mut ls) = l_clone.write() {
+                                    ls.stage = stage;
+                                    ls.elapsed_beats = elapsed_beats;
+                                    ls.sing_beat = sing_beat;
+                                    ls.breath_beat_num = breath_beat_num;
+                                    if let Some(pt) = new_point {
+                                        ls.trace.push(pt);
+                                    }
+                                    if stage == LessonStage::Review {
+                                        ls.feedback = lesson.feedback.clone();
+                                        lesson.review_published = true;
+                                    }
+                                }
                             }
 
                             // Feed Inspector cent histogram on post-grace voiced frames inside Sing
@@ -687,6 +762,9 @@ pub fn spawn_dsp_worker(
                                     ins.vibrato_extent_cents = vs.extent_cents;
                                     ins.cent_histogram = cent_hist.bins();
                                     ins.mean_bias_cents = cent_hist.mean_bias_cents();
+                                    ins.last_onset_timing_ms = timing_stats.last_ms();
+                                    ins.mean_onset_timing_ms = timing_stats.mean_ms();
+                                    ins.onset_count = timing_stats.count();
                                 }
                             }
                         }
@@ -704,6 +782,7 @@ pub fn spawn_dsp_worker(
         telemetry,
         lesson_state,
         inspector_state,
+        stream_error,
         running,
         join: Some(join),
     }

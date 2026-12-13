@@ -179,39 +179,40 @@ impl VibratoTracker {
             return (false, 0.0, 0.0);
         }
 
-        // Measure positive-going zero crossings (with fractional linear interpolation).
-        let mut crossings: Vec<f32> = Vec::with_capacity(16);
+        // Measure positive-going zero crossings (with fractional linear interpolation)
+        // using stack-only storage (zero heap allocations).
+        let mut periods = [0.0_f32; 32];
+        let mut period_count = 0usize;
+        let mut prev_crossing: Option<f32> = None;
         let mut prev = self.detrended_cents[0] - mean;
-        for i in 1..len {
-            let curr = self.detrended_cents[i] - mean;
+
+        for (i, &val) in self.detrended_cents.iter().enumerate().take(len).skip(1) {
+            let curr = val - mean;
             if prev <= 0.0 && curr > 0.0 {
                 let frac = if (curr - prev).abs() > 1.0e-6 {
                     -prev / (curr - prev)
                 } else {
                     0.0
                 };
-                crossings.push((i - 1) as f32 + frac);
+                let crossing = (i - 1) as f32 + frac;
+                if let Some(pc) = prev_crossing {
+                    let p = crossing - pc;
+                    if p > 1.0 && period_count < periods.len() {
+                        periods[period_count] = p;
+                        period_count += 1;
+                    }
+                }
+                prev_crossing = Some(crossing);
             }
             prev = curr;
         }
 
-        if crossings.len() < 2 {
+        if period_count == 0 {
             return (false, 0.0, 0.0);
         }
 
-        // Compute cycle periods and check regularity (coefficient of variation).
-        let mut periods = Vec::with_capacity(crossings.len() - 1);
-        for w in crossings.windows(2) {
-            let p = w[1] - w[0];
-            if p > 1.0 {
-                periods.push(p);
-            }
-        }
-        if periods.is_empty() {
-            return (false, 0.0, 0.0);
-        }
-
-        let mean_period = periods.iter().copied().sum::<f32>() / periods.len() as f32;
+        let active_periods = &periods[..period_count];
+        let mean_period = active_periods.iter().copied().sum::<f32>() / period_count as f32;
         let rate_hz = self.config.frame_rate_hz / mean_period;
 
         if rate_hz < self.config.min_rate_hz || rate_hz > self.config.max_rate_hz {
@@ -219,12 +220,12 @@ impl VibratoTracker {
         }
 
         // Reject irregular pitch wobble: period std dev should be < 35% of mean period.
-        if periods.len() >= 2 {
-            let var = periods
+        if period_count >= 2 {
+            let var = active_periods
                 .iter()
                 .map(|&p| (p - mean_period) * (p - mean_period))
                 .sum::<f32>()
-                / periods.len() as f32;
+                / period_count as f32;
             let cv = var.sqrt() / mean_period;
             if cv > 0.35 {
                 return (false, 0.0, 0.0);

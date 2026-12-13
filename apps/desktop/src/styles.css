@@ -45,6 +45,7 @@ body {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
 }
 
 /* Header */
@@ -707,13 +708,88 @@ input[type="range"] {
   transition: width 120ms ease;
 }
 
-#hist-canvas,
-#formant-canvas {
+#hist-canvas {
   width: 100%;
+  height: 105px;
   display: block;
   border-radius: 6px;
   background: #090b0f;
   border: 1px solid var(--border);
+}
+
+#formant-canvas {
+  width: 100%;
+  height: 185px;
+  display: block;
+  border-radius: 6px;
+  background: #090b0f;
+  border: 1px solid var(--border);
+}
+
+/* Disconnect Banner & Timing Track */
+.disconnect-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 20px;
+  background: rgba(248, 113, 113, 0.14);
+  border-bottom: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+.timing-track {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: #171d28;
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.timing-sweet {
+  position: absolute;
+  left: 38%;
+  width: 24%;
+  top: 0;
+  bottom: 0;
+  background: rgba(52, 211, 153, 0.28);
+}
+
+.timing-dot {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translate(-50%, -50%);
+  transition: left 90ms ease-out;
+}
+
+.ex-item-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.ex-item-row .ex-item {
+  flex: 1;
+}
+
+.ex-del-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-dim);
+  border-radius: 6px;
+  padding: 0 8px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.ex-del-btn:hover {
+  color: var(--crimson);
+  background: rgba(248, 113, 113, 0.12);
 }
 
 /* Voice Journal Layout */
@@ -943,91 +1019,7 @@ input[type="range"] {
   border-color: rgba(245, 158, 11, 0.45);
 }
 
-/* ================================================================ */
-/* iOS & MOBILE TOUCH RESPONSIVE LAYOUT + SAFE AREA INSETS          */
-/* ================================================================ */
-@supports (padding: env(safe-area-inset-top)) {
-  .topbar {
-    padding-top: calc(10px + env(safe-area-inset-top));
-    padding-left: calc(16px + env(safe-area-inset-left));
-    padding-right: calc(16px + env(safe-area-inset-right));
-  }
-  .statusbar {
-    padding-bottom: calc(8px + env(safe-area-inset-bottom));
-    padding-left: calc(16px + env(safe-area-inset-left));
-    padding-right: calc(16px + env(safe-area-inset-right));
-  }
-}
-
-@media (pointer: coarse) {
-  .kbd {
-    display: none;
-  }
-  .btn,
-  .mode-btn,
-  .exp-btn,
-  .ex-item,
-  select {
-    min-height: 40px;
-  }
-}
-
-@media (max-width: 860px) {
-  .topbar {
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 10px 12px;
-  }
-  .brand h1 {
-    font-size: 13px;
-  }
-  .studio-layout {
-    flex-direction: column;
-    overflow-y: auto;
-  }
-  .studio-sidebar {
-    width: 100%;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-    max-height: none;
-    overflow: visible;
-  }
-  .studio-main {
-    overflow: visible;
-    padding: 12px;
-  }
-  .inspector-drawer {
-    width: 100%;
-    border-left: none;
-    border-top: 1px solid var(--border);
-  }
-  .cue-banner,
-  .feedback-head,
-  .quick-connect,
-  .journal-header {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-  .cue-key-box {
-    text-align: left;
-  }
-  .profile-stats,
-  .journal-summary-grid,
-  .grid-2-compact {
-    grid-template-columns: 1fr;
-  }
-  .wizard-card {
-    padding: 18px 16px;
-  }
-  #pitch-canvas,
-  #looper-canvas {
-    height: 240px;
-  }
-  .statusbar {
-    flex-direction: column;
-    gap: 4px;
-  }
-}
+/* Removed earlier mobile block; consolidated at bottom of stylesheet */
 
 .sidebar-section {
   display: flex;
@@ -1225,7 +1217,8 @@ input[type="range"] {
   min-height: 310px;
 }
 
-#pitch-canvas {
+#pitch-canvas,
+#looper-canvas {
   width: 100%;
   height: 320px;
   display: block;
@@ -1331,4 +1324,119 @@ input[type="range"] {
   color: var(--text-dim);
   background: var(--surface);
   border-top: 1px solid var(--border);
+}
+
+/* ================================================================ */
+/* iOS & MOBILE TOUCH RESPONSIVE LAYOUT + SAFE AREA INSETS          */
+/* ================================================================ */
+.btn,
+.mode-btn,
+.exp-btn,
+.ex-item,
+.seg-btn,
+.mini-seg-btn,
+.step-dot {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.studio-sidebar,
+.studio-main,
+.inspector-drawer,
+.journal-layout,
+.stage {
+  -webkit-overflow-scrolling: touch;
+}
+
+@supports (padding: env(safe-area-inset-top)) {
+  .topbar {
+    padding-top: calc(10px + env(safe-area-inset-top));
+    padding-left: calc(16px + env(safe-area-inset-left));
+    padding-right: calc(16px + env(safe-area-inset-right));
+  }
+  .statusbar {
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+    padding-left: calc(16px + env(safe-area-inset-left));
+    padding-right: calc(16px + env(safe-area-inset-right));
+  }
+}
+
+@media (pointer: coarse) {
+  .kbd {
+    display: none;
+  }
+  .btn,
+  .mode-btn,
+  .exp-btn,
+  .ex-item,
+  .seg-btn,
+  select {
+    min-height: 44px;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    width: 24px;
+    height: 24px;
+  }
+  input[type="range"]::-moz-range-thumb {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+@media (max-width: 860px) {
+  .topbar {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .brand h1 {
+    font-size: 13px;
+  }
+  .studio-layout {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .studio-sidebar {
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    max-height: none;
+    overflow: visible;
+  }
+  .studio-main {
+    overflow: visible;
+    padding: 12px;
+  }
+  .inspector-drawer {
+    width: 100%;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+  .cue-banner,
+  .feedback-head,
+  .quick-connect,
+  .disconnect-banner,
+  .journal-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .cue-key-box {
+    text-align: left;
+  }
+  .profile-stats,
+  .journal-summary-grid,
+  .grid-2-compact {
+    grid-template-columns: 1fr;
+  }
+  .wizard-card {
+    padding: 18px 16px;
+  }
+  #pitch-canvas,
+  #looper-canvas {
+    height: 230px;
+  }
+  .statusbar {
+    flex-direction: column;
+    gap: 4px;
+  }
 }

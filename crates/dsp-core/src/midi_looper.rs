@@ -198,6 +198,7 @@ pub fn parse_smf_bytes(bytes: &[u8], title: String) -> Result<MelodyPhrase, Stri
 
     let mut pos = 8 + header_len;
     let mut detected_bpm = 96.0_f32;
+    let mut beats_per_bar: u32 = 4;
     let mut best_track_notes: Vec<MidiMelodyNote> = Vec::new();
 
     for _ in 0..num_tracks {
@@ -259,6 +260,12 @@ pub fn parse_smf_bytes(bytes: &[u8], title: String) -> Result<MelodyPhrase, Stri
                         if us_per_q > 0 {
                             detected_bpm = (60_000_000.0 / us_per_q as f32).clamp(45.0, 180.0);
                         }
+                    } else if meta_type == 0x58 && len >= 2 && cur + 2 <= track_end {
+                        let numer = bytes[cur] as u32;
+                        let denom_pow = bytes[cur + 1];
+                        if denom_pow == 2 {
+                            beats_per_bar = numer.clamp(2, 12);
+                        }
                     }
                     cur = (cur + len as usize).min(track_end);
                 }
@@ -303,6 +310,17 @@ pub fn parse_smf_bytes(bytes: &[u8], title: String) -> Result<MelodyPhrase, Stri
             }
         }
 
+        for (key, start_tick) in active_notes {
+            if tick > start_tick {
+                let dur_ticks = tick.saturating_sub(start_tick).max(1);
+                notes.push(MidiMelodyNote {
+                    start_beat: start_tick as f32 / tpq,
+                    duration_beats: dur_ticks as f32 / tpq,
+                    midi_note: key,
+                });
+            }
+        }
+
         if notes.len() > best_track_notes.len() {
             best_track_notes = notes;
         }
@@ -320,20 +338,29 @@ pub fn parse_smf_bytes(bytes: &[u8], title: String) -> Result<MelodyPhrase, Stri
         .iter()
         .map(|n| n.start_beat + n.duration_beats)
         .fold(4.0_f32, f32::max);
-    let total_bars = ((max_beat / 4.0).ceil() as u32).clamp(1, 64);
+    let total_bars = ((max_beat / beats_per_bar as f32).ceil() as u32).clamp(1, 64);
 
     // Estimate root from lowest/first note clamped to vocal center
     let root_midi = best_track_notes[0].midi_note.clamp(40, 76);
 
     Ok(MelodyPhrase {
-        id: format!("custom-{}", best_track_notes.len()),
+        id: format!("custom-{:08x}", fnv1a_32(bytes)),
         title,
         default_bpm: detected_bpm,
-        beats_per_bar: 4,
+        beats_per_bar,
         total_bars,
         root_midi,
         notes: best_track_notes,
     })
+}
+
+fn fnv1a_32(bytes: &[u8]) -> u32 {
+    let mut hash = 0x811c_9dc5_u32;
+    for &b in bytes {
+        hash ^= b as u32;
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
 }
 
 fn read_vlq(bytes: &[u8], mut cur: usize, end: usize) -> Option<(u32, usize)> {

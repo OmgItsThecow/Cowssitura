@@ -3,6 +3,8 @@
 //! Tracks short-term RMS (dBFS) alongside fundamental pitch (`midi`) to detect
 //! beginner volume spikes (`+dB/semitone` yelling reflex on ascending notes).
 
+use std::collections::VecDeque;
+
 use serde::{Deserialize, Serialize};
 
 /// Configuration for volume-vs-pitch coupling analysis.
@@ -51,7 +53,7 @@ pub struct CouplingMetrics {
 pub struct PitchVolumeCoupler {
     config: DynamicsConfig,
     /// Pairs of `(midi, rms_dbfs)` collected during a phrase.
-    observations: Vec<(f32, f32)>,
+    observations: VecDeque<(f32, f32)>,
     smoothed_dbfs: Option<f32>,
 }
 
@@ -60,7 +62,7 @@ impl PitchVolumeCoupler {
         let cap = config.max_observations;
         Self {
             config,
-            observations: Vec::with_capacity(cap),
+            observations: VecDeque::with_capacity(cap),
             smoothed_dbfs: None,
         }
     }
@@ -82,9 +84,9 @@ impl PitchVolumeCoupler {
 
         if let Some(m) = midi {
             if self.observations.len() >= self.config.max_observations {
-                self.observations.remove(0);
+                self.observations.pop_front();
             }
-            self.observations.push((m, db));
+            self.observations.push_back((m, db));
         }
 
         self.metrics()

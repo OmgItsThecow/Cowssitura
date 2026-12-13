@@ -168,3 +168,90 @@ fn offline_journal_saves_lists_and_reloads_wav_take() {
     assert!(store.list_entries().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn vocal_mirror_zero_alloc_ring_replay_stays_aligned_after_review_silence() {
+    use audio_engine::mirror::MirrorPlaybackCursor;
+
+    let sr = 48_000u32;
+    let rtt_samples = 1_200usize;
+    let mut rec = VocalMirrorRecorder::new(sr, 10.0);
+
+    // Push 1.5 s phrase with an impulse at t = 24_000 (mic arrives at 24_000 + rtt)
+    let phrase_len = (sr as f32 * 1.5) as usize;
+    let pulse_at = 24_000usize;
+    for t in 0..phrase_len {
+        let ref_val = if t == pulse_at { 0.8 } else { 0.0 };
+        let mic_val = if t == pulse_at + rtt_samples { 0.8 } else { 0.0 };
+        rec.push_frame(mic_val, ref_val, ref_val);
+    }
+    // Push the final RTT tail and bookmark the exact phrase end
+    for _ in 0..rtt_samples {
+        rec.push_frame(0.0, 0.0, 0.0);
+    }
+    let bookmark_end = rec.total_written();
+
+    // Simulate 5 seconds of Review silence before the user hits Replay
+    for _ in 0..(sr as usize * 5) {
+        rec.push_frame(0.0, 0.0, 0.0);
+    }
+
+    let mut cursor = MirrorPlaybackCursor::new();
+    assert!(cursor.start_ring_window(&rec, bookmark_end, phrase_len, rtt_samples, 1.0, 1.0));
+
+    let mut left_out = Vec::with_capacity(phrase_len);
+    while cursor.is_playing() {
+        let (l, _) = cursor.next_stereo(&rec);
+        left_out.push(l);
+    }
+    assert_eq!(left_out.len(), phrase_len);
+
+    // Since vocal_gain = 1.0 and piano_gain = 1.0 and both impulses align, peak must be ~1.6
+    let (peak_idx, &peak_val) = left_out
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .unwrap();
+    assert!(
+        peak_val > 1.5,
+        "Expected aligned vocal + piano impulses to sum to ~1.6, got {peak_val:.3} at {peak_idx}"
+    );
+
+    // Replay a second time from the same bookmark and verify identical output
+    assert!(cursor.start_ring_window(&rec, bookmark_end, phrase_len, rtt_samples, 1.0, 1.0));
+    let (first_l, _) = cursor.next_stereo(&rec);
+    assert!((first_l - left_out[0]).abs() < 1.0e-6);
+}
+
+#[test]
+fn offline_journal_persists_loads_and_deletes_custom_midi() {
+    use audio_engine::OfflineJournalStore;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "cowssitura_midi_persist_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    let store = OfflineJournalStore::open(&tmp_dir).expect("open store");
+    let smf: Vec<u8> = vec![
+        b'M', b'T', b'h', b'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        b'M', b'T', b'r', b'k', 0, 0, 0, 12,
+        0x00, 0x90, 60, 100,
+        0x60, 0x80, 60, 0,
+        0x00, 0xFF, 0x2F, 0x00,
+    ];
+
+    let saved = store.save_custom_midi("My Warmup", &smf).expect("save custom midi");
+    assert!(saved.id.starts_with("custom-"));
+
+    // Re-importing same bytes updates rather than duplicating
+    let _ = store.save_custom_midi("My Warmup v2", &smf).expect("re-save custom midi");
+    let loaded = store.load_custom_midis();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].title, "My Warmup v2");
+
+    store.delete_custom_midi(&saved.id).expect("delete custom midi");
+    assert!(store.load_custom_midis().is_empty());
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

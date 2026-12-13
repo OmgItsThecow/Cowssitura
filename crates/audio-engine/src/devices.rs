@@ -104,3 +104,91 @@ pub fn find_output_device(name: Option<&str>) -> Result<cpal::Device> {
             .ok_or_else(|| AudioEngineError::DeviceNotFound("default output".into())),
     }
 }
+
+/// Configure `AVAudioSession` on iOS for low-latency full-duplex studio practice
+/// (`PlayAndRecord`, `Measurement` mode to bypass OS AGC/noise-suppression, and
+/// `DefaultToSpeaker` + Bluetooth routing). No-op on desktop platforms.
+pub fn configure_ios_audio_session() {
+    #[cfg(target_os = "ios")]
+    unsafe {
+        use std::ffi::{c_char, c_void};
+
+        #[link(name = "objc", kind = "dylib")]
+        extern "C" {
+            fn objc_getClass(name: *const c_char) -> *mut c_void;
+            fn sel_registerName(name: *const c_char) -> *mut c_void;
+            fn objc_msgSend();
+        }
+
+        type MsgId = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
+        type MsgStr = unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char) -> *mut c_void;
+        type MsgCat = unsafe extern "C" fn(
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+            usize,
+            *mut *mut c_void,
+        ) -> bool;
+        type MsgF64 = unsafe extern "C" fn(*mut c_void, *mut c_void, f64, *mut *mut c_void) -> bool;
+        type MsgBool = unsafe extern "C" fn(*mut c_void, *mut c_void, bool, *mut *mut c_void) -> bool;
+
+        let send_id: MsgId = std::mem::transmute(objc_msgSend as *const ());
+        let send_str: MsgStr = std::mem::transmute(objc_msgSend as *const ());
+        let send_cat: MsgCat = std::mem::transmute(objc_msgSend as *const ());
+        let send_f64: MsgF64 = std::mem::transmute(objc_msgSend as *const ());
+        let send_bool: MsgBool = std::mem::transmute(objc_msgSend as *const ());
+
+        let av_cls = objc_getClass(b"AVAudioSession\0".as_ptr().cast());
+        let ns_str_cls = objc_getClass(b"NSString\0".as_ptr().cast());
+        if av_cls.is_null() || ns_str_cls.is_null() {
+            return;
+        }
+
+        let session = send_id(av_cls, sel_registerName(b"sharedInstance\0".as_ptr().cast()));
+        if session.is_null() {
+            return;
+        }
+
+        let sel_utf8 = sel_registerName(b"stringWithUTF8String:\0".as_ptr().cast());
+        let category = send_str(
+            ns_str_cls,
+            sel_utf8,
+            b"AVAudioSessionCategoryPlayAndRecord\0".as_ptr().cast(),
+        );
+        let mode = send_str(
+            ns_str_cls,
+            sel_utf8,
+            b"AVAudioSessionModeMeasurement\0".as_ptr().cast(),
+        );
+
+        let mut err: *mut c_void = std::ptr::null_mut();
+        // Options: AllowBluetooth (0x4) | DefaultToSpeaker (0x8) | AllowBluetoothA2DP (0x20)
+        let _ = send_cat(
+            session,
+            sel_registerName(b"setCategory:mode:options:error:\0".as_ptr().cast()),
+            category,
+            mode,
+            0x04 | 0x08 | 0x20,
+            &mut err,
+        );
+        let _ = send_f64(
+            session,
+            sel_registerName(b"setPreferredSampleRate:error:\0".as_ptr().cast()),
+            48_000.0,
+            &mut err,
+        );
+        let _ = send_f64(
+            session,
+            sel_registerName(b"setPreferredIOBufferDuration:error:\0".as_ptr().cast()),
+            0.005333,
+            &mut err,
+        );
+        let _ = send_bool(
+            session,
+            sel_registerName(b"setActive:error:\0".as_ptr().cast()),
+            true,
+            &mut err,
+        );
+    }
+}
