@@ -1,0 +1,55 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Cowssitura",
+  "version": "0.1.0",
+  "identifier": "studio.cowssitura.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Cowssitura — Studio Vocal & Ear Training",
+        "width": 1220,
+        "height": 780,
+        "minWidth": 980,
+        "minHeight": 640,
+        "backgroundColor": "#0c0e12",
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "deb", "appimage"],
+    "publisher": "Cowssitura",
+    "copyright": "Copyright © 2026 Cowssitura Contributors",
+    "category": "Music",
+    "shortDescription": "Offline studio vocal coach and ear trainer",
+    "longDescription": "Cowssitura is an offline-first desktop singing and ear-training studio: harmonic piano context, breath cues, wide-corridor pitch feedback with Blind Reveal, instant latency-aligned Vocal Mirror replay, chromatic vocalises, a MIDI phrase looper, and a local voice journal.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libasound2"]
+      }
+    }
+  }
+}

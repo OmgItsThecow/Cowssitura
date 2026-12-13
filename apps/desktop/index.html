@@ -1,0 +1,753 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0" />
+    <title>Cowssitura — Vocal &amp; Ear Training Studio</title>
+  </head>
+  <body>
+    <div id="app">
+      <!-- Streamlined Studio Header -->
+      <header class="topbar">
+        <div class="brand-group">
+          <div class="brand">
+            <span class="brand-dot"></span>
+            <h1>COWSSITURA</h1>
+          </div>
+          <nav id="primary-nav" class="mode-switch" aria-label="Workspace">
+            <button id="mode-studio" class="mode-btn" type="button" data-i18n="nav.practice">Practice</button>
+            <button id="mode-looper" class="mode-btn studio-only hidden" type="button" data-i18n="nav.looper">Phrase Looper</button>
+            <button id="mode-journal" class="mode-btn" type="button" data-i18n="nav.journal">Journal</button>
+          </nav>
+        </div>
+
+        <div id="step-stepper" class="stepper" aria-label="Setup Progress"></div>
+
+        <div class="header-right">
+          <div class="exp-switch" role="group" aria-label="Language">
+            <button id="lang-en" class="exp-btn active" type="button">EN</button>
+            <button id="lang-es" class="exp-btn" type="button">ES</button>
+          </div>
+          <div class="exp-switch" role="group" aria-label="Experience Mode">
+            <button id="exp-beginner" class="exp-btn active" type="button" data-i18n="exp.beginner">Beginner</button>
+            <button id="exp-studio" class="exp-btn" type="button" data-i18n="exp.studio">Studio</button>
+          </div>
+          <button id="btn-open-setup" class="pill pill-btn pill-muted" type="button" data-i18n="audio.setup">
+            Audio Setup
+          </button>
+        </div>
+      </header>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 1: FOCUSED 8-STEP STUDIO SETUP WIZARD                       -->
+      <!-- ================================================================ -->
+      <main id="screen-setup" class="stage">
+        <div class="wizard-card">
+          <div class="step-meta">
+            <span id="step-kicker" class="kicker">SOUNDCHECK · STEP 1 OF 8</span>
+            <span id="step-live-badge" class="mono live-pill hidden">--</span>
+          </div>
+
+          <!-- STEP 1: Audio Devices -->
+          <section class="step-pane active" data-step="0">
+            <h2 data-i18n="s1.title">Connect your microphone &amp; headphones</h2>
+            <p class="lead" data-i18n="s1.lead">
+              Choose the microphone you'll sing into and the headphones you'll listen through.
+              We'll play a gentle piano chord so you can confirm both work right away.
+            </p>
+
+            <div class="field-group">
+              <div class="field">
+                <div class="label-row">
+                  <label for="select-input" data-i18n="s1.mic">Microphone</label>
+                  <button id="btn-refresh-devices" class="link-btn" type="button" data-i18n="s1.refresh">Refresh list</button>
+                </div>
+                <select id="select-input"></select>
+              </div>
+
+              <div class="field">
+                <label for="select-output" data-i18n="s1.out">Headphones / Output</label>
+                <select id="select-output"></select>
+              </div>
+            </div>
+
+            <div class="action-center">
+              <button id="btn-start-engine" class="btn btn-primary btn-lg" data-i18n="s1.connect">
+                Connect Audio &amp; Play Test Chord
+              </button>
+            </div>
+
+            <div id="step1-meter-box" class="meter-box hidden">
+              <div class="label-row">
+                <span class="small-label" data-i18n="s1.verify">Speak or hum to verify your microphone</span>
+                <span id="step1-dbfs" class="mono small-val">-120.0 dBFS</span>
+              </div>
+              <canvas id="meter-step1" class="meter-canvas" width="560" height="32"></canvas>
+              <div class="inline-actions">
+                <button id="btn-step1-chord" class="btn btn-ghost" type="button">
+                  <span data-i18n="s1.chordAgain">Play Piano Chord Again</span> <span class="kbd">Space</span>
+                </button>
+                <span id="step1-note-check" class="mono small-val">Listening...</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- STEP 2: Room Silence -->
+          <section class="step-pane" data-step="1">
+            <h2 data-i18n="s2.title">Measure your room silence</h2>
+            <p class="lead" data-i18n="s2.lead">
+              Stay quiet for 2 seconds. Cowssitura will measure background hum (like fans or AC)
+              so it never mistakes room noise for your voice.
+            </p>
+
+            <div class="meter-box">
+              <div class="label-row">
+                <span class="small-label" data-i18n="s2.meter">Live Room Level &amp; Gate Line</span>
+                <span id="step2-dbfs" class="mono small-val">-120.0 dBFS</span>
+              </div>
+              <canvas id="meter-step2" class="meter-canvas" width="560" height="36"></canvas>
+            </div>
+
+            <div class="action-center">
+              <button id="btn-cal-noise" class="btn btn-primary btn-lg" data-i18n="s2.btn">
+                Listen to Room Silence (2 s)
+              </button>
+            </div>
+
+            <div id="res-noise" class="result-banner hidden"></div>
+
+            <details class="advanced-fold">
+              <summary data-i18n="s2.manual">Adjust noise gate manually</summary>
+              <div class="field" style="margin-top: 10px;">
+                <div class="label-row">
+                  <label for="slider-gate" data-i18n="s2.gate">Noise Gate Threshold</label>
+                  <span id="gate-val" class="mono small-val">-52.0 dBFS</span>
+                </div>
+                <input id="slider-gate" type="range" min="-65" max="-25" step="0.5" value="-52" />
+              </div>
+            </details>
+          </section>
+
+          <!-- STEP 3: Headphone Bleed -->
+          <section class="step-pane" data-step="2">
+            <h2 data-i18n="s3.title">Check for speaker bleed</h2>
+            <p class="lead" data-i18n="s3.lead">
+              Put your headphones on as you normally would. We'll stay silent for 1 second, then play
+              a piano chord to verify the piano isn't leaking back into your microphone.
+            </p>
+
+            <div class="callout" data-i18n-html="s3.why">
+              <strong>Why this matters:</strong> If open speakers leak into your mic, the pitch tracker
+              can confuse the piano with your voice. Closed headphones give the cleanest results.
+            </div>
+
+            <div class="action-center">
+              <button id="btn-cal-bleed" class="btn btn-primary btn-lg" data-i18n="s3.btn">
+                Run Headphone Check (2 s)
+              </button>
+            </div>
+
+            <div id="res-bleed" class="result-banner hidden"></div>
+          </section>
+
+          <!-- STEP 4: Timing & Safe Monitoring -->
+          <section class="step-pane" data-step="3">
+            <h2 data-i18n="s4.title">Sync timing &amp; headphone comfort</h2>
+            <p class="lead" data-i18n-html="s4.lead">
+              Hold one headphone earcup close to your microphone and click Measure. This aligns
+              your <strong>Vocal Mirror</strong> instant replay to the exact beat of the piano.
+            </p>
+
+            <div class="action-center">
+              <button id="btn-cal-latency" class="btn btn-primary btn-lg" data-i18n="s4.btn">
+                Measure Timing Chirp
+              </button>
+              <button id="btn-test-mirror" class="btn btn-secondary" type="button">
+                <span data-i18n="s4.mirror">Test Instant Replay (Last 4 s)</span> <span class="kbd">M</span>
+              </button>
+            </div>
+
+            <div id="res-latency" class="result-banner hidden"></div>
+
+            <div class="sub-panel">
+              <div class="label-row" style="margin-bottom: 8px;">
+                <span class="small-label" data-i18n="s4.monLabel">HEADPHONE VOICE MONITORING</span>
+                <span id="monitor-safety-tag" class="mono small-val">SAFE MODE</span>
+              </div>
+              <div class="segmented" id="monitor-mode-group">
+                <button class="seg-btn" data-mode="Off" data-i18n="s4.off">Off</button>
+                <button class="seg-btn active" data-mode="ComfortReverbOnly" data-i18n="s4.reverb">Comfort Reverb</button>
+                <button class="seg-btn" data-mode="DryAndReverb" id="btn-mode-dry" data-i18n="s4.dry">
+                  Dry + Reverb (&lt; 12 ms)
+                </button>
+              </div>
+              <p class="hint" data-i18n="s4.hint">
+                Unless your audio interface measures under 12 ms round-trip, dry mic monitoring stays
+                off to prevent echo — Comfort Reverb adds a natural studio room feel instead.
+              </p>
+            </div>
+          </section>
+
+          <!-- STEP 5: Speaking Pitch -->
+          <section class="step-pane" data-step="4">
+            <h2 data-i18n="s5.title">Find your natural speaking pitch</h2>
+            <p class="lead" data-i18n-html="s5.lead">
+              Click Start, then count slowly <em>"one, two, three, four, five"</em> in your relaxed,
+              everyday speaking voice.
+            </p>
+
+            <div class="pitch-focus">
+              <div id="step5-note" class="big-note">--</div>
+              <div id="step5-hz" class="mono small-val">Waiting for voice...</div>
+              <div class="progress-track">
+                <div id="prog-speaking" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <div id="cnt-speaking" class="mono small-val">0 / 20</div>
+            </div>
+
+            <div class="action-center">
+              <button id="btn-prof-speaking" class="btn btn-primary btn-lg" data-i18n="s5.btn">
+                Start Recording Speaking Voice
+              </button>
+            </div>
+          </section>
+
+          <!-- STEP 6: Low Range -->
+          <section class="step-pane" data-step="5">
+            <h2 data-i18n="s6.title">Find your easy lowest note</h2>
+            <p class="lead" data-i18n-html="s6.lead">
+              Click Start and hum or sing a relaxed <em>"mah"</em> gliding gently down to your lowest
+              comfortable, resonant note — no forcing or vocal fry needed.
+            </p>
+
+            <div class="pitch-focus">
+              <div id="step6-note" class="big-note">--</div>
+              <div id="step6-hz" class="mono small-val">Waiting for voice...</div>
+              <div class="progress-track">
+                <div id="prog-low" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <div id="cnt-low" class="mono small-val">0 / 20</div>
+            </div>
+
+            <div class="action-center">
+              <button id="btn-prof-low" class="btn btn-primary btn-lg" data-i18n="s6.btn">
+                Start Capturing Low Range
+              </button>
+            </div>
+          </section>
+
+          <!-- STEP 7: High Range -->
+          <section class="step-pane" data-step="6">
+            <h2 data-i18n="s7.title">Find your easy highest note</h2>
+            <p class="lead" data-i18n-html="s7.lead">
+              Click Start and glide gently upward on <em>"oo"</em> or <em>"nay"</em> to your highest
+              comfortable note without shouting or pushing volume.
+            </p>
+
+            <div class="pitch-focus">
+              <div id="step7-note" class="big-note">--</div>
+              <div id="step7-hz" class="mono small-val">Waiting for voice...</div>
+              <div id="step7-yell-warn" class="yell-pill hidden" data-i18n="s7.yell">
+                Easy on the volume — try keeping effort light as you go higher
+              </div>
+              <div class="progress-track">
+                <div id="prog-high" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <div id="cnt-high" class="mono small-val">0 / 20</div>
+            </div>
+
+            <div class="action-center">
+              <button id="btn-prof-high" class="btn btn-primary btn-lg" data-i18n="s7.btn">
+                Start Capturing High Range
+              </button>
+            </div>
+          </section>
+
+          <!-- STEP 8: Voice Map Summary -->
+          <section class="step-pane" data-step="7">
+            <div class="summary-head">
+              <div>
+                <h2 data-i18n="s8.title">Your vocal map is ready</h2>
+                <p class="lead" style="margin-bottom: 0;" data-i18n="s8.lead">
+                  Saved offline automatically. Exercises stay comfortably inside your range and guide
+                  you smoothly across your vocal bridge.
+                </p>
+              </div>
+              <span id="prof-archetype" class="pill pill-live" data-i18n="s8.unprofiled">UNPROFILED</span>
+            </div>
+
+            <canvas id="range-map-canvas" width="600" height="145"></canvas>
+
+            <div class="profile-stats">
+              <div class="stat-box">
+                <span class="small-label" data-i18n="s8.speaking">SPEAKING PITCH</span>
+                <span id="stat-speaking" class="mono stat-val">--</span>
+              </div>
+              <div class="stat-box">
+                <span class="small-label" data-i18n="s8.range">COMFORTABLE RANGE</span>
+                <span id="stat-range" class="mono stat-val">--</span>
+              </div>
+              <div class="stat-box">
+                <span class="small-label" data-i18n="s8.bridge">VOCAL BRIDGE ZONE</span>
+                <span id="stat-bridge" class="mono stat-val">--</span>
+              </div>
+            </div>
+
+            <div class="sub-panel">
+              <div class="label-row" style="margin-bottom: 10px;">
+                <span class="small-label" data-i18n="s8.finetune">FINE-TUNE YOUR VOCAL BRIDGE (OPTIONAL)</span>
+                <button id="btn-audition-bridge" class="btn btn-ghost" type="button" data-i18n="s8.hearBridge">
+                  Hear Bridge on Piano
+                </button>
+              </div>
+              <div class="grid-2-compact">
+                <div class="field" style="margin-bottom: 0;">
+                  <div class="label-row">
+                    <label for="slider-pass-low" data-i18n="s8.lowerBridge">Lower Bridge</label>
+                    <span id="pass-low-val" class="mono small-val">B3</span>
+                  </div>
+                  <input id="slider-pass-low" type="range" min="48" max="74" step="0.5" value="59" />
+                </div>
+                <div class="field" style="margin-bottom: 0;">
+                  <div class="label-row">
+                    <label for="slider-pass-high" data-i18n="s8.upperBridge">Upper Bridge</label>
+                    <span id="pass-high-val" class="mono small-val">E4</span>
+                  </div>
+                  <input id="slider-pass-high" type="range" min="52" max="80" step="0.5" value="64" />
+                </div>
+              </div>
+            </div>
+
+            <div class="action-center" style="margin-top: 14px;">
+              <button id="btn-prof-reset" class="btn btn-ghost" type="button" data-i18n="s8.remeasure">
+                Re-measure Voice (Steps 5–7)
+              </button>
+              <button id="btn-enter-studio" class="btn btn-primary btn-lg" type="button" data-i18n="s8.enter">
+                Start Practicing →
+              </button>
+            </div>
+          </section>
+
+          <div class="wizard-nav">
+            <button id="btn-prev" class="btn btn-ghost" type="button" data-i18n="nav.back">← Back</button>
+            <div class="nav-right">
+              <button id="btn-skip" class="btn btn-ghost" type="button" data-i18n="nav.skip">Skip for now</button>
+              <button id="btn-next" class="btn btn-primary" type="button">Next →</button>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 2: STREAMLINED PRACTICE STUDIO + OPTIONAL INSPECTOR         -->
+      <!-- ================================================================ -->
+      <main id="screen-studio" class="studio-layout hidden">
+        <aside class="studio-sidebar">
+          <!-- Beginner Guided Session Card -->
+          <div id="guided-session-card" class="guided-card">
+            <div class="guided-head">
+              <span class="small-label" style="color: var(--accent);" data-i18n="guided.kicker">GUIDED SESSION</span>
+              <span id="guided-progress-pill" class="mono small-val">4 exercises</span>
+            </div>
+            <p id="guided-desc" class="guided-desc" data-i18n="guided.desc">
+              Not sure where to start? Follow a calm Warmup → Voice → Ear sequence tailored to your range.
+            </p>
+            <button id="btn-guided-start" class="btn btn-primary" style="width: 100%;" type="button" data-i18n="guided.start">
+              ▶ Start Guided Warmup
+            </button>
+          </div>
+
+          <div class="sidebar-section">
+            <div id="exercise-list" class="exercise-list"></div>
+          </div>
+
+          <details id="customize-fold" class="customize-fold">
+            <summary id="customize-summary">Customize tempo &amp; guide</summary>
+            <div class="customize-body">
+              <div class="field">
+                <div class="label-row">
+                  <label for="studio-bpm" data-i18n="ctrl.tempo">Tempo</label>
+                  <span id="studio-bpm-val" class="mono small-val">88 BPM</span>
+                </div>
+                <input id="studio-bpm" type="range" min="60" max="140" step="2" value="88" />
+              </div>
+
+              <div class="field">
+                <div class="label-row">
+                  <label for="studio-guide-fader" data-i18n="ctrl.guideVol">Piano Guide Volume</label>
+                  <span id="studio-guide-val" class="mono small-val">75%</span>
+                </div>
+                <input id="studio-guide-fader" type="range" min="0" max="100" step="5" value="75" />
+              </div>
+
+              <div class="field">
+                <div class="label-row">
+                  <label data-i18n="ctrl.breath">Breath Count-In</label>
+                  <div class="mini-seg" id="breath-seg">
+                    <button class="mini-seg-btn" data-beats="2" type="button">2</button>
+                    <button class="mini-seg-btn active" data-beats="3" type="button">3</button>
+                    <button class="mini-seg-btn" data-beats="4" type="button">4</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <div class="sidebar-section">
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title" data-i18n="ctrl.blindTitle">Blind / Delayed Reveal</div>
+                <div class="toggle-sub" data-i18n="ctrl.blindSub">Hide live pitch line while singing</div>
+              </div>
+              <input id="toggle-blind" type="checkbox" />
+            </label>
+
+            <label class="toggle-row">
+              <div>
+                <div id="lbl-auto-mirror" class="toggle-title">Auto Hear Yourself Back</div>
+                <div class="toggle-sub" data-i18n="ctrl.autoMirrorSub">Replay your voice after each take</div>
+              </div>
+              <input id="toggle-auto-mirror" type="checkbox" checked />
+            </label>
+          </div>
+        </aside>
+
+        <section class="studio-main">
+          <!-- 1-Click Quick Reconnect Banner -->
+          <div id="quick-connect-banner" class="quick-connect hidden">
+            <div>
+              <strong data-i18n="qc.paused">Audio is paused.</strong>
+              <span id="quick-connect-devices" class="small-val"></span>
+            </div>
+            <div class="transport-left">
+              <button id="btn-quick-connect" class="btn btn-primary" type="button" data-i18n="qc.connect">
+                Connect Audio
+              </button>
+              <button id="btn-quick-change" class="btn btn-ghost" type="button" data-i18n="qc.change">
+                Change Devices
+              </button>
+            </div>
+          </div>
+
+          <!-- 4-Step Loop Bar + Optional Studio Inspector Toggle -->
+          <div class="loop-bar">
+            <div class="loop-steps-row">
+              <div id="loop-step-1" class="loop-step">
+                <span class="loop-num">1</span> <span id="loop-lbl-1">Listen</span>
+              </div>
+              <span class="loop-arrow">→</span>
+              <div id="loop-step-2" class="loop-step">
+                <span class="loop-num">2</span> <span id="loop-lbl-2">Breathe</span>
+              </div>
+              <span class="loop-arrow">→</span>
+              <div id="loop-step-3" class="loop-step">
+                <span class="loop-num">3</span> <span id="loop-lbl-3">Sing</span>
+              </div>
+              <span class="loop-arrow">→</span>
+              <div id="loop-step-4" class="loop-step">
+                <span class="loop-num">4</span> <span id="loop-lbl-4">Hear Yourself</span>
+              </div>
+            </div>
+            <button id="btn-toggle-inspector" class="btn btn-ghost studio-only hidden" type="button">
+              <span data-i18n="insp.btn">Studio Inspector</span> <span class="kbd">I</span>
+            </button>
+          </div>
+
+          <div class="cue-banner">
+            <div>
+              <div class="cue-top-row">
+                <h2 id="studio-ex-title" style="margin: 0; font-size: 18px;">--</h2>
+                <span id="studio-passaggio-badge" class="pill pill-warn hidden">BRIDGE ZONE</span>
+              </div>
+              <div id="studio-ex-tip" class="cue-tip"></div>
+            </div>
+            <div class="cue-key-box">
+              <div class="small-label" data-i18n="cue.keySound">KEY &amp; SOUND</div>
+              <div id="studio-key-label" class="mono cue-key-val">--</div>
+              <div id="studio-phonetic" class="cue-phonetic">--</div>
+            </div>
+          </div>
+
+          <div class="canvas-shell">
+            <canvas id="pitch-canvas" width="840" height="320"></canvas>
+            <div id="canvas-overlay" class="canvas-overlay hidden">
+              <div id="overlay-title" class="overlay-title">Breathe</div>
+              <div id="overlay-sub" class="overlay-sub mono">Beat 1 of 3</div>
+            </div>
+          </div>
+
+          <div class="transport-bar">
+            <div class="transport-left">
+              <button id="btn-studio-play" class="btn btn-primary btn-lg" type="button">
+                ▶ Sing Phrase <span class="kbd">Space</span>
+              </button>
+              <button id="btn-studio-stop" class="btn btn-ghost" type="button">
+                <span data-i18n="tr.stop">■ Stop</span> <span class="kbd">Esc</span>
+              </button>
+              <button id="btn-studio-mirror" class="btn btn-secondary" type="button">
+                ↻ Hear Yourself <span class="kbd">M</span>
+              </button>
+              <button id="btn-studio-save-take" class="btn btn-ghost" type="button" data-i18n="tr.save">
+                + Save Take
+              </button>
+            </div>
+            <div class="transport-right">
+              <button id="btn-guided-next" class="btn btn-accent hidden" type="button">
+                Next Exercise →
+              </button>
+              <button id="btn-key-prev" class="btn btn-ghost" type="button">← Lower Key</button>
+              <button id="btn-key-next" class="btn btn-secondary" type="button">
+                Step Up a Key →
+              </button>
+            </div>
+          </div>
+
+          <div id="feedback-card" class="feedback-card">
+            <div class="feedback-head">
+              <div>
+                <div class="small-label" data-i18n="fb.kicker">COACH FEEDBACK</div>
+                <div id="fb-headline" class="fb-headline" data-i18n="fb.idle">
+                  Press Space to hear the piano chord, take a calm breath, and sing.
+                </div>
+              </div>
+              <div id="fb-metrics-studio" class="fb-metrics mono">
+                <div class="fb-metric">
+                  <span id="fb-primary-label" class="small-label" data-i18n="fb.corridor">CORRIDOR</span>
+                  <span id="fb-primary-val" class="fb-val">--</span>
+                </div>
+                <div class="fb-metric">
+                  <span class="small-label" data-i18n="fb.centerAvg">CENTER AVG</span>
+                  <span id="fb-cents-val" class="fb-val">--</span>
+                </div>
+                <div class="fb-metric">
+                  <span class="small-label" data-i18n="fb.vibrato">VIBRATO</span>
+                  <span id="fb-vib-val" class="fb-val">--</span>
+                </div>
+              </div>
+              <div id="fb-badge-beginner" class="beginner-badge hidden">--</div>
+            </div>
+            <ul id="fb-details" class="fb-details"></ul>
+          </div>
+        </section>
+
+        <!-- OPTIONAL NON-GRADING STUDIO INSPECTOR DRAWER -->
+        <aside id="inspector-drawer" class="inspector-drawer hidden">
+          <div class="inspector-head">
+            <div>
+              <div class="small-label" data-i18n="insp.title">STUDIO INSPECTOR</div>
+              <div class="inspector-note" data-i18n="insp.note">Informational only · Never graded</div>
+            </div>
+            <button id="btn-close-inspector" class="btn btn-ghost" type="button">✕</button>
+          </div>
+
+          <div class="insp-card">
+            <div class="label-row">
+              <span class="small-label" data-i18n="insp.vibTitle">VIBRATO (HEALTHY 4.5–7.5 HZ)</span>
+              <span id="insp-vib-rate" class="mono small-val">-- Hz</span>
+            </div>
+            <div class="insp-big-row mono">
+              <span id="insp-vib-extent">±0 c</span>
+              <span id="insp-hnr-val" class="small-val">Clarity: 0.0 dB</span>
+            </div>
+            <div class="hnr-bar-track">
+              <div id="insp-hnr-bar" class="hnr-bar-fill" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="insp-card">
+            <div class="label-row" style="margin-bottom: 6px;">
+              <span class="small-label" data-i18n="insp.histTitle">CENT BIAS HISTOGRAM</span>
+              <button id="btn-reset-hist" class="link-btn" type="button" data-i18n="insp.reset">Reset</button>
+            </div>
+            <canvas id="hist-canvas" width="248" height="105"></canvas>
+            <div id="insp-bias-label" class="mono small-val" style="margin-top: 4px;">
+              Mean bias: 0.0 c
+            </div>
+          </div>
+
+          <div class="insp-card">
+            <div class="label-row" style="margin-bottom: 4px;">
+              <span class="small-label" data-i18n="insp.lpcTitle">LPC VOWEL PAD (&lt; 350 HZ ONLY)</span>
+              <span id="insp-vowel-tag" class="mono small-val">--</span>
+            </div>
+            <canvas id="formant-canvas" width="248" height="185"></canvas>
+            <div id="insp-lpc-status" class="mono small-val" style="margin-top: 6px;" data-i18n="insp.lpcWait">
+              Sing a sustained vowel (&lt; 350 Hz)
+            </div>
+          </div>
+        </aside>
+      </main>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 3: MIDI MELODY PHRASE LOOPER (Studio Mode)                  -->
+      <!-- ================================================================ -->
+      <main id="screen-looper" class="studio-layout hidden">
+        <aside class="studio-sidebar">
+          <div class="sidebar-section">
+            <div class="label-row" style="margin-bottom: 8px;">
+              <span class="small-label" data-i18n="lp.phrases">MELODY PHRASES</span>
+              <label class="link-btn" style="cursor: pointer;">
+                <span data-i18n="lp.import">+ Import .mid</span>
+                <input id="input-midi-file" type="file" accept=".mid,.midi" style="display: none;" />
+              </label>
+            </div>
+            <div id="looper-phrase-list" class="exercise-list"></div>
+          </div>
+
+          <div class="sidebar-section">
+            <div class="small-label" style="margin-bottom: 10px;" data-i18n="lp.controls">LOOP &amp; FADER CONTROLS</div>
+
+            <div class="grid-2-compact" style="margin-bottom: 12px;">
+              <div class="field" style="margin-bottom: 0;">
+                <label for="loop-start-bar" data-i18n="lp.startBar">Start Bar</label>
+                <select id="loop-start-bar"></select>
+              </div>
+              <div class="field" style="margin-bottom: 0;">
+                <label for="loop-end-bar" data-i18n="lp.endBar">End Bar</label>
+                <select id="loop-end-bar"></select>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="label-row">
+                <label for="looper-guide-fader" data-i18n="lp.guideFader">Guide Melody Fader</label>
+                <span id="looper-guide-val" class="mono small-val">100%</span>
+              </div>
+              <input id="looper-guide-fader" type="range" min="0" max="100" step="5" value="100" />
+              <p class="hint" style="margin-top: 3px;" data-i18n="lp.guideHint">
+                Fade smoothly from 100% piano guide down to 0% independent singing.
+              </p>
+            </div>
+
+            <div class="field">
+              <div class="label-row">
+                <label for="looper-bpm" data-i18n="ctrl.tempo">Tempo</label>
+                <span id="looper-bpm-val" class="mono small-val">84 BPM</span>
+              </div>
+              <input id="looper-bpm" type="range" min="54" max="140" step="2" value="84" />
+            </div>
+
+            <div class="field">
+              <div class="label-row">
+                <label for="looper-transpose" data-i18n="lp.transpose">Transpose</label>
+                <span id="looper-transpose-val" class="mono small-val">0 st</span>
+              </div>
+              <input id="looper-transpose" type="range" min="-12" max="12" step="1" value="0" />
+            </div>
+
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title" data-i18n="lp.repeatTitle">Continuous Loop</div>
+                <div class="toggle-sub" data-i18n="lp.repeatSub">Automatically repeat selected bars</div>
+              </div>
+              <input id="toggle-looper-repeat" type="checkbox" checked />
+            </label>
+          </div>
+        </aside>
+
+        <section class="studio-main">
+          <div class="cue-banner">
+            <div>
+              <h2 id="looper-title" style="margin: 0; font-size: 18px;">Lyrical Legato Arch</h2>
+              <div id="looper-sub" class="cue-tip"></div>
+            </div>
+            <div class="cue-key-box">
+              <div class="small-label" data-i18n="lp.rangeLabel">LOOP RANGE</div>
+              <div id="looper-range-badge" class="mono cue-key-val">--</div>
+            </div>
+          </div>
+
+          <div class="canvas-shell">
+            <canvas id="looper-canvas" width="840" height="330"></canvas>
+            <div id="looper-overlay" class="canvas-overlay hidden">
+              <div id="looper-overlay-title" class="overlay-title">Breathe</div>
+              <div id="looper-overlay-sub" class="overlay-sub mono">Beat 1 of 2</div>
+            </div>
+          </div>
+
+          <div class="transport-bar">
+            <div class="transport-left">
+              <button id="btn-looper-play" class="btn btn-primary btn-lg" type="button">
+                <span data-i18n="lp.start">▶ Start Loop</span> <span class="kbd">Space</span>
+              </button>
+              <button id="btn-looper-stop" class="btn btn-ghost" type="button">
+                <span data-i18n="tr.stop">■ Stop</span> <span class="kbd">Esc</span>
+              </button>
+              <button id="btn-looper-mirror" class="btn btn-secondary" type="button">
+                <span data-i18n="tr.mirrorS">↻ Vocal Mirror</span> <span class="kbd">M</span>
+              </button>
+              <button id="btn-looper-save" class="btn btn-ghost" type="button" data-i18n="lp.save">
+                + Save to Journal
+              </button>
+            </div>
+          </div>
+
+          <div class="feedback-card">
+            <div class="feedback-head">
+              <div>
+                <div class="small-label" data-i18n="lp.takeaway">PHRASE LOOP TAKEAWAY</div>
+                <div id="looper-fb-headline" class="fb-headline" data-i18n="lp.idle">
+                  Select 2–4 bars and press Space to practice your phrase loop.
+                </div>
+              </div>
+              <div class="fb-metrics mono">
+                <div class="fb-metric">
+                  <span class="small-label" data-i18n="fb.corridor">CORRIDOR</span>
+                  <span id="looper-fb-corr" class="fb-val">--</span>
+                </div>
+                <div class="fb-metric">
+                  <span class="small-label" data-i18n="fb.centerAvg">CENTER AVG</span>
+                  <span id="looper-fb-cents" class="fb-val">--</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 4: OFFLINE VOICE JOURNAL                                    -->
+      <!-- ================================================================ -->
+      <main id="screen-journal" class="journal-layout hidden">
+        <div class="journal-inner">
+          <div class="journal-header">
+            <div>
+              <h2 data-i18n="jn.title">Offline Voice Journal</h2>
+              <p class="lead" style="margin-bottom: 0;" data-i18n="jn.lead">
+                Saved takes and latency-aligned audio snippets stored 100% locally so you can hear
+                your progress over time.
+              </p>
+            </div>
+            <div class="journal-meta-right">
+              <span id="journal-path-pill" class="mono pill pill-muted">100% OFFLINE</span>
+              <button id="btn-journal-refresh" class="btn btn-ghost" type="button" data-i18n="jn.refresh">Refresh</button>
+            </div>
+          </div>
+
+          <div class="journal-summary-grid">
+            <div class="stat-box">
+              <span class="small-label" data-i18n="jn.savedTakes">SAVED TAKES</span>
+              <span id="j-stat-count" class="mono stat-val">0</span>
+            </div>
+            <div class="stat-box">
+              <span class="small-label" data-i18n="jn.avgStab">AVG PITCH STABILITY</span>
+              <span id="j-stat-corridor" class="mono stat-val">--</span>
+            </div>
+            <div class="stat-box">
+              <span class="small-label" data-i18n="jn.avgOff">AVG CENTER OFFSET</span>
+              <span id="j-stat-cents" class="mono stat-val">--</span>
+            </div>
+          </div>
+
+          <div id="journal-list" class="journal-list"></div>
+        </div>
+      </main>
+
+      <footer class="statusbar mono">
+        <span id="status-message">Ready — connect your microphone and headphones to begin.</span>
+        <span id="shortcut-hint">Space Sing · M Hear Yourself · ←/→ Change Key</span>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
