@@ -684,3 +684,151 @@ pub fn evaluate_phrase(
         details,
     }
 }
+
+fn default_pack_schema() -> u32 {
+    1
+}
+
+/// Shareable community Exercise Pack (JSON) for vocal coaches and studios.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExercisePack {
+    #[serde(default = "default_pack_schema")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub description: String,
+    pub exercises: Vec<ExerciseSpec>,
+}
+
+/// Parse and validate a community Exercise Pack JSON string.
+pub fn parse_and_validate_exercise_pack(json_str: &str) -> Result<ExercisePack, String> {
+    let mut pack: ExercisePack =
+        serde_json::from_str(json_str).map_err(|e| format!("Invalid Exercise Pack JSON: {e}"))?;
+
+    if pack.schema_version != 1 {
+        return Err(format!(
+            "Unsupported pack schema_version {} (expected 1).",
+            pack.schema_version
+        ));
+    }
+    pack.name = pack.name.trim().to_string();
+    if pack.name.is_empty() {
+        return Err("Exercise Pack 'name' cannot be empty.".into());
+    }
+    if pack.exercises.is_empty() || pack.exercises.len() > 50 {
+        return Err("Exercise Pack must contain between 1 and 50 exercises.".into());
+    }
+
+    let hash = fnv1a_32_str(json_str);
+    let sanitized_id: String = pack
+        .id
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .collect();
+    pack.id = if sanitized_id.starts_with("pack-") && sanitized_id.len() > 6 {
+        sanitized_id
+    } else {
+        format!("pack-{hash:08x}")
+    };
+
+    for (idx, ex) in pack.exercises.iter_mut().enumerate() {
+        ex.title = ex.title.trim().to_string();
+        if ex.title.is_empty() {
+            return Err(format!("Exercise #{} has an empty title.", idx + 1));
+        }
+        if ex.segments.is_empty() || ex.segments.len() > 256 {
+            return Err(format!(
+                "Exercise '{}' must have between 1 and 256 segments.",
+                ex.title
+            ));
+        }
+        ex.default_bpm = ex.default_bpm.clamp(40.0, 200.0);
+        ex.context_beats = ex.context_beats.clamp(0.0, 16.0);
+        ex.default_breath_beats = ex.default_breath_beats.clamp(0, 4);
+        ex.sing_beats = ex.sing_beats.clamp(1.0, 64.0);
+        ex.corridor_cents = ex.corridor_cents.clamp(15.0, 100.0);
+        for seg in &mut ex.segments {
+            if !seg.duration_beats.is_finite() || seg.duration_beats <= 0.0 {
+                return Err(format!(
+                    "Exercise '{}' contains a segment with invalid duration_beats.",
+                    ex.title
+                ));
+            }
+            seg.start_semitone = seg.start_semitone.clamp(-24.0, 36.0);
+            seg.end_semitone = seg.end_semitone.clamp(-24.0, 36.0);
+        }
+        ex.id = format!("{}-ex{}", pack.id, idx + 1);
+    }
+
+    Ok(pack)
+}
+
+/// Return a clean JSON template for vocal coaches to author and share custom Exercise Packs.
+pub fn sample_exercise_pack_json() -> String {
+    let sample = ExercisePack {
+        schema_version: 1,
+        id: "pack-studio-starter".into(),
+        name: "Studio Belt & Mix Starter".into(),
+        author: "Vocal Studio".into(),
+        description: "Two custom drills: gentle SOVT warm-up + 1-3-5-8-5-3-1 mix arpeggio.".into(),
+        exercises: vec![
+            ExerciseSpec {
+                id: "ex1".into(),
+                title: "Straw Hum Glide (1–5–1)".into(),
+                category: ExerciseCategory::SovtGlide,
+                phonetic_prompt: "Mmm (Straw / Lip Trill)".into(),
+                coaching_tip: "Keep airflow steady and jaw loose.".into(),
+                default_bpm: 76.0,
+                context_beats: 2.0,
+                default_breath_beats: 3,
+                sing_beats: 8.0,
+                corridor_cents: 55.0,
+                chord_quality: ChordQuality::Major,
+                guide_melody_default: false,
+                blind_mode_default: false,
+                segments: vec![
+                    TargetSegment { start_beat: 0.0, duration_beats: 4.0, start_semitone: 0.0, end_semitone: 7.0, label: "1 → 5".into() },
+                    TargetSegment { start_beat: 4.0, duration_beats: 4.0, start_semitone: 7.0, end_semitone: 0.0, label: "5 → 1".into() },
+                ],
+            },
+            ExerciseSpec {
+                id: "ex2".into(),
+                title: "Mix Triad (1–3–5–3–1) on \"Gee\"".into(),
+                category: ExerciseCategory::ChromaticVocalise,
+                phonetic_prompt: "Gee — Gee — Gee".into(),
+                coaching_tip: "Light 'G' closure without pushing volume.".into(),
+                default_bpm: 88.0,
+                context_beats: 2.0,
+                default_breath_beats: 3,
+                sing_beats: 8.0,
+                corridor_cents: 40.0,
+                chord_quality: ChordQuality::Major,
+                guide_melody_default: true,
+                blind_mode_default: false,
+                segments: vec![
+                    TargetSegment { start_beat: 0.0, duration_beats: 1.5, start_semitone: 0.0, end_semitone: 0.0, label: "1".into() },
+                    TargetSegment { start_beat: 1.5, duration_beats: 1.5, start_semitone: 4.0, end_semitone: 4.0, label: "3".into() },
+                    TargetSegment { start_beat: 3.0, duration_beats: 2.0, start_semitone: 7.0, end_semitone: 7.0, label: "5".into() },
+                    TargetSegment { start_beat: 5.0, duration_beats: 1.5, start_semitone: 4.0, end_semitone: 4.0, label: "3".into() },
+                    TargetSegment { start_beat: 6.5, duration_beats: 1.5, start_semitone: 0.0, end_semitone: 0.0, label: "1".into() },
+                ],
+            },
+        ],
+    };
+    serde_json::to_string_pretty(&sample).unwrap_or_default()
+}
+
+fn fnv1a_32_str(s: &str) -> u32 {
+    let mut hash = 0x811c_9dc5_u32;
+    for &b in s.as_bytes() {
+        hash ^= b as u32;
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}

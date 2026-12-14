@@ -14,6 +14,7 @@ use std::thread::{self, JoinHandle};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{BufferSize, SampleRate, Stream, StreamConfig};
 use dsp_core::calibration::{generate_latency_chirp, CalibrationProfile};
+use dsp_core::drone::{DroneConfig, DroneSynth};
 use dsp_core::exercise::ExerciseSpec;
 use dsp_core::inspector::InspectorSnapshot;
 use dsp_core::reverb::{ComfortReverb, ComfortReverbParams};
@@ -50,6 +51,7 @@ pub enum AudioRtCommand {
     SetSynthGain(f32),
     SetMonitoringMode(MonitoringMode),
     SetReverbParams(ComfortReverbParams),
+    SetDrone(DroneConfig),
     SetRttSamples(usize),
     TriggerChirp(Vec<f32>),
     ReplayVocalMirror {
@@ -72,6 +74,7 @@ struct EngineReadyParts {
     sample_clock: Arc<AtomicU64>,
     calibration: CalibrationProfile,
     monitoring_mode: Arc<RwLock<MonitoringMode>>,
+    drone_state: Arc<RwLock<(bool, i32)>>,
     rt_cmd_tx: Producer<AudioRtCommand>,
     worker_cmd_tx: Producer<WorkerCommand>,
     worker: DspWorkerHandle,
@@ -92,6 +95,7 @@ pub struct StudioAudioEngine {
     sample_clock: Arc<AtomicU64>,
     calibration: CalibrationProfile,
     monitoring_mode: Arc<RwLock<MonitoringMode>>,
+    drone_state: Arc<RwLock<(bool, i32)>>,
     rt_cmd_tx: Producer<AudioRtCommand>,
     worker_cmd_tx: Producer<WorkerCommand>,
     worker: DspWorkerHandle,
@@ -181,6 +185,7 @@ impl StudioAudioEngine {
                     );
                     let monitoring_mode = Arc::new(RwLock::new(initial_mode));
                     let stream_error: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
+                    let drone_state: Arc<RwLock<(bool, i32)>> = Arc::new(RwLock::new((false, 48)));
 
                     let worker = spawn_dsp_worker(
                         sample_rate as f32,
@@ -189,12 +194,14 @@ impl StudioAudioEngine {
                         Arc::clone(&sample_clock),
                         Arc::clone(&monitoring_mode),
                         Arc::clone(&stream_error),
+                        Arc::clone(&drone_state),
                     );
 
                     let mut synth =
                         AccompanimentSynth::from_sf2_bytes(&sf2_owned, sample_rate, 4096)?;
                     let mut reverb =
                         ComfortReverb::new(sample_rate as f32, ComfortReverbParams::default());
+                    let mut drone = DroneSynth::new(sample_rate as f32);
                     let mut mirror_recorder = VocalMirrorRecorder::new(sample_rate, 60.0);
                     let mut mirror_player = MirrorPlaybackCursor::new();
                     let mut pending_phrase: Option<(u64, usize)> = None;
@@ -299,6 +306,11 @@ impl StudioAudioEngine {
                                         } => {
                                             mirror_player.stop();
                                             queued_mirror_replay = None;
+                                            let mut dc = drone.config();
+                                            if dc.enabled {
+                                                dc.enabled = false;
+                                                drone.set_config(dc);
+                                            }
                                             let spb = (sr as f64 * 60.0) / bpm.max(30.0) as f64;
                                             let total_beats = (exercise.context_beats
                                                 + breath_beats as f32
@@ -323,7 +335,14 @@ impl StudioAudioEngine {
                                                 start_sample,
                                             });
                                         }
-                                        AudioRtCommand::AllNotesOff => synth.all_notes_off(),
+                                        AudioRtCommand::AllNotesOff => {
+                                            synth.all_notes_off();
+                                            let mut dc = drone.config();
+                                            if dc.enabled {
+                                                dc.enabled = false;
+                                                drone.set_config(dc);
+                                            }
+                                        }
                                         AudioRtCommand::SetTranspose(st) => synth.set_transpose(st),
                                         AudioRtCommand::SetSynthGain(g) => synth.set_master_gain(g),
                                         AudioRtCommand::SetMonitoringMode(m) => {
@@ -333,6 +352,13 @@ impl StudioAudioEngine {
                                             }
                                         }
                                         AudioRtCommand::SetReverbParams(p) => reverb.set_params(p),
+                                        AudioRtCommand::SetDrone(cfg) => {
+                                            if cfg.enabled {
+                                                synth.all_notes_off();
+                                                mirror_player.stop();
+                                            }
+                                            drone.set_config(cfg);
+                                        }
                                         AudioRtCommand::SetRttSamples(s) => {
                                             calibrated_rtt_samples = s
                                         }
@@ -438,8 +464,9 @@ impl StudioAudioEngine {
                                         let mic = mic_to_out_rx.pop().unwrap_or(0.0);
                                         let sl = synth_l[i];
                                         let sr_s = synth_r[i];
+                                        let (dr_l, dr_r) = drone.next_stereo();
 
-                                        mirror_recorder.push_frame(mic, sl, sr_s);
+                                        mirror_recorder.push_frame(mic, sl + dr_l, sr_s + dr_r);
 
                                         if let Some((target_clock, sing_samples)) = pending_phrase {
                                             let cur_clock = chunk_start + i as u64 + 1;
@@ -487,8 +514,8 @@ impl StudioAudioEngine {
                                             0.0
                                         };
 
-                                        let out_l = (sl + mon_l + mir_l + chirp_s).tanh();
-                                        let out_r = (sr_s + mon_r + mir_r + chirp_s).tanh();
+                                        let out_l = (sl + dr_l + mon_l + mir_l + chirp_s).tanh();
+                                        let out_r = (sr_s + dr_r + mon_r + mir_r + chirp_s).tanh();
 
                                         let base = (frame_offset + i) * out_ch;
                                         if out_ch == 1 {
@@ -532,6 +559,7 @@ impl StudioAudioEngine {
                             sample_clock,
                             calibration: cal,
                             monitoring_mode,
+                            drone_state,
                             rt_cmd_tx,
                             worker_cmd_tx,
                             worker,
@@ -563,6 +591,7 @@ impl StudioAudioEngine {
             sample_clock: ready.sample_clock,
             calibration: ready.calibration,
             monitoring_mode: ready.monitoring_mode,
+            drone_state: ready.drone_state,
             rt_cmd_tx: ready.rt_cmd_tx,
             worker_cmd_tx: ready.worker_cmd_tx,
             worker: ready.worker,
@@ -643,6 +672,9 @@ impl StudioAudioEngine {
         use_v7_modulation: bool,
         guide_level: f32,
     ) {
+        if let Ok(mut ds) = self.drone_state.write() {
+            ds.0 = false;
+        }
         let lead = (self.sample_rate as u64 / 50).max(256);
         let start_sample = self.sample_clock.load(Ordering::Relaxed) + lead;
         let _ = self.worker_cmd_tx.push(WorkerCommand::StartLessonTrace {
@@ -665,9 +697,23 @@ impl StudioAudioEngine {
 
     /// Immediately stop an active lesson phrase and silence accompaniment.
     pub fn stop_exercise_phrase(&mut self) {
+        if let Ok(mut ds) = self.drone_state.write() {
+            ds.0 = false;
+        }
         let _ = self.worker_cmd_tx.push(WorkerCommand::StopLessonTrace);
         self.send_rt(AudioRtCommand::AllNotesOff);
         self.send_rt(AudioRtCommand::StopVocalMirror);
+    }
+
+    /// Configure or toggle the standalone harmonic Drone / Tanpura mode.
+    pub fn set_drone(&mut self, cfg: DroneConfig) {
+        if let Ok(mut ds) = self.drone_state.write() {
+            *ds = (cfg.enabled, cfg.root_midi.clamp(36, 72));
+        }
+        if cfg.enabled {
+            let _ = self.worker_cmd_tx.push(WorkerCommand::StopLessonTrace);
+        }
+        self.send_rt(AudioRtCommand::SetDrone(cfg));
     }
 
     pub fn send_rt(&mut self, cmd: AudioRtCommand) {

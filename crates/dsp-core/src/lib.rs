@@ -4,11 +4,13 @@
 //! verified deterministically against synthetic and recorded signals.
 
 pub mod calibration;
+pub mod drone;
 pub mod dynamics;
 pub mod exercise;
 pub mod inspector;
 pub mod midi_looper;
 pub mod mpm;
+pub mod musicxml;
 pub mod onset;
 pub mod profiler;
 pub mod reverb;

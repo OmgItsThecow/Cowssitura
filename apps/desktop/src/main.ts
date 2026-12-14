@@ -91,6 +91,8 @@ interface TelemetrySnapshot {
   vocal_profile: VocalProfile | null;
   monitoring_mode: "Off" | "ComfortReverbOnly" | "DryAndReverb";
   stream_error: string | null;
+  drone_active: boolean;
+  drone_root_midi: number;
 }
 
 interface TargetSegment {
@@ -179,6 +181,16 @@ interface InspectorSnapshot {
   last_onset_timing_ms: number | null;
   mean_onset_timing_ms: number;
   onset_count: number;
+  spectrum_bins: number[];
+}
+
+interface ExercisePack {
+  schema_version: number;
+  id: string;
+  name: string;
+  author: string;
+  description: string;
+  exercises: ExerciseSpec[];
 }
 
 interface MelodyPhrase {
@@ -282,6 +294,16 @@ let guidedIdx = 0;
 
 // Studio Inspector State
 let inspectorOpen = false;
+let inspectorResTab: "lpc" | "spec" = "lpc";
+const spectrogramHistory: number[][] = [];
+
+// Drone / Tanpura & Exercise Packs State
+let droneEnabled = false;
+let droneRootMidi = 48; // C3
+let droneVoicing: "WarmFifth" | "Tanpura" | "OctaveRoot" = "WarmFifth";
+let droneGain = 0.45;
+const dronePitchHistory: (number | null)[] = [];
+let exercisePacks: ExercisePack[] = [];
 
 // MIDI Phrase Looper State
 let melodyPhrases: MelodyPhrase[] = [];
@@ -1028,7 +1050,12 @@ function exCopy(ex: ExerciseSpec) {
 }
 
 async function loadExercises() {
-  exercises = await invoke<ExerciseSpec[]>("list_exercises");
+  const [builtins, packs] = await Promise.all([
+    invoke<ExerciseSpec[]>("list_exercises"),
+    invoke<ExercisePack[]>("list_exercise_packs").catch(() => [] as ExercisePack[]),
+  ]);
+  exercises = builtins;
+  exercisePacks = packs;
   renderExerciseSidebar();
   const initial = exercises.find((e) => e.id === "sovt-5-siren") || exercises[0];
   if (initial) await selectExercise(initial);
@@ -1081,6 +1108,49 @@ function renderExerciseSidebar() {
         selectExercise(ex);
       });
       container.appendChild(btn);
+    }
+  }
+
+  if (!isBeginner() && exercisePacks.length > 0) {
+    for (const pack of exercisePacks) {
+      const hdrRow = document.createElement("div");
+      hdrRow.className = "ex-cat-row";
+      const h = document.createElement("div");
+      h.className = "ex-cat-header";
+      h.textContent = `PACK · ${pack.name}`;
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "ex-del-btn";
+      delBtn.title = t("pack.delete");
+      delBtn.textContent = "✕";
+      delBtn.addEventListener("click", async () => {
+        await invoke("delete_exercise_pack", { packId: pack.id });
+        await loadExercises();
+      });
+      hdrRow.appendChild(h);
+      hdrRow.appendChild(delBtn);
+      container.appendChild(hdrRow);
+
+      for (const ex of pack.exercises) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `ex-item ${selectedExercise?.id === ex.id ? "active" : ""}`;
+        btn.dataset.exId = ex.id;
+        const titleSpan = document.createElement("span");
+        titleSpan.className = "ex-item-title";
+        titleSpan.textContent = ex.title;
+        const subSpan = document.createElement("span");
+        subSpan.className = "ex-item-sub";
+        subSpan.textContent = ex.phonetic_prompt;
+        btn.appendChild(titleSpan);
+        btn.appendChild(subSpan);
+        btn.addEventListener("click", () => {
+          guidedActive = false;
+          updateGuidedUI();
+          selectExercise(ex);
+        });
+        container.appendChild(btn);
+      }
     }
   }
 }
@@ -1388,12 +1458,159 @@ function drawFormantPad(ins: InspectorSnapshot) {
   }
 
   $("insp-vowel-tag").textContent = ins.nearest_vowel ?? "--";
-  $("insp-lpc-status").textContent =
-    ins.lpc_active && ins.f1_hz && ins.f2_hz
-      ? `F1 ${ins.f1_hz.toFixed(0)} Hz · F2 ${ins.f2_hz.toFixed(0)} Hz`
-      : currentLang === "es" && ins.lpc_status.startsWith("Paused")
-        ? "Pausado arriba de 350 Hz (límite físico LPC)"
-        : t("insp.lpcWait");
+  if (inspectorResTab === "lpc") {
+    $("insp-lpc-status").textContent =
+      ins.lpc_active && ins.f1_hz && ins.f2_hz
+        ? `F1 ${ins.f1_hz.toFixed(0)} Hz · F2 ${ins.f2_hz.toFixed(0)} Hz`
+        : currentLang === "es" && ins.lpc_status.startsWith("Paused")
+          ? "Pausado arriba de 350 Hz (límite físico LPC)"
+          : t("insp.lpcWait");
+  } else {
+    $("insp-lpc-status").textContent = t("insp.specStatus");
+  }
+}
+
+function drawSpectrogramCanvas() {
+  const prep = prepareCanvas($<HTMLCanvasElement>("spec-canvas"));
+  if (!prep) return;
+  const { ctx, w, h } = prep;
+
+  const cols = spectrogramHistory.length;
+  const maxCols = 120;
+  const colW = w / maxCols;
+  const startX = w - cols * colW;
+
+  for (let c = 0; c < cols; c++) {
+    const bins = spectrogramHistory[c];
+    const rowH = h / bins.length;
+    const x = startX + c * colW;
+    for (let b = 0; b < bins.length; b++) {
+      const v = bins[b] / 255;
+      if (v < 0.04) continue;
+      const y = h - (b + 1) * rowH;
+      const r = Math.round(v > 0.72 ? 52 + (v - 0.72) * 580 : 12);
+      const g = Math.round(v * 211);
+      const bl = Math.round(140 + v * 115);
+      ctx.fillStyle = `rgba(${Math.min(255, r)}, ${Math.min(255, g)}, ${Math.min(255, bl)}, ${0.2 + v * 0.8})`;
+      ctx.fillRect(x, y, Math.ceil(colW), Math.ceil(rowH));
+    }
+  }
+
+  // Subtle kHz guides (1k, 2k, 3k, 4k out of 5 kHz)
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+  ctx.setLineDash([3, 3]);
+  ctx.font = "9px monospace";
+  ctx.fillStyle = "rgba(148, 163, 184, 0.75)";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "bottom";
+  for (let khz = 1; khz <= 4; khz++) {
+    const y = h - (khz / 5) * h;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
+    ctx.fillText(`${khz}k`, 4, y - 1);
+  }
+  ctx.setLineDash([]);
+}
+
+function drawDroneCanvas(rootMidi: number, liveCenterMidi: number | null) {
+  const prep = prepareCanvas($<HTMLCanvasElement>("pitch-canvas"));
+  if (!prep) return;
+  const { ctx, w, h } = prep;
+
+  const minMidi = rootMidi - 2;
+  const maxMidi = rootMidi + 14;
+  const padL = 52;
+  const padR = 16;
+  const padT = 18;
+  const padB = 22;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const yFor = (m: number) => padT + ((maxMidi - m) / (maxMidi - minMidi)) * plotH;
+
+  const degrees: [number, string, boolean][] = [
+    [0, "1 Root", true],
+    [3, "m3", false],
+    [4, "3 Maj", false],
+    [5, "4th", false],
+    [7, "5th", true],
+    [10, "m7", false],
+    [12, "8 Oct", true],
+  ];
+
+  ctx.font = "11px monospace";
+  ctx.textBaseline = "middle";
+  for (const [semi, label, strong] of degrees) {
+    const y = yFor(rootMidi + semi);
+    ctx.strokeStyle = strong ? "rgba(56, 189, 248, 0.45)" : "rgba(148, 163, 184, 0.18)";
+    ctx.lineWidth = strong ? 1.6 : 1;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(w - padR, y);
+    ctx.stroke();
+
+    ctx.fillStyle = strong ? "#bae6fd" : "#64748b";
+    ctx.textAlign = "right";
+    ctx.fillText(midiToName(rootMidi + semi), padL - 8, y);
+    ctx.textAlign = "left";
+    ctx.fillText(label, padL + 8, y - 8);
+  }
+
+  const maxPts = 180;
+  ctx.lineWidth = 3;
+  ctx.lineCap = "round";
+  let prevX: number | null = null;
+  let prevY: number | null = null;
+  for (let i = 0; i < dronePitchHistory.length; i++) {
+    const m = dronePitchHistory[i];
+    if (m === null || m < minMidi || m > maxMidi) {
+      prevX = null;
+      prevY = null;
+      continue;
+    }
+    const x = padL + (i / maxPts) * plotW;
+    const y = yFor(m);
+    if (prevX !== null && prevY !== null) {
+      ctx.strokeStyle = "#34d399";
+      ctx.beginPath();
+      ctx.moveTo(prevX, prevY);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+    }
+    prevX = x;
+    prevY = y;
+  }
+
+  if (liveCenterMidi !== null && liveCenterMidi >= minMidi && liveCenterMidi <= maxMidi) {
+    const x = padL + (Math.max(0, dronePitchHistory.length - 1) / maxPts) * plotW;
+    ctx.fillStyle = "#34d399";
+    ctx.beginPath();
+    ctx.arc(x, yFor(liveCenterMidi), 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+async function applyDroneConfig(enabled: boolean) {
+  droneEnabled = enabled;
+  $("drone-pill").textContent = enabled ? midiToName(droneRootMidi) : "OFF";
+  $("drone-pill").style.color = enabled ? "var(--emerald)" : "";
+  $("btn-drone-toggle").textContent = enabled ? t("drone.stop") : t("drone.start");
+  $("btn-drone-toggle").classList.toggle("btn-recording", enabled);
+  $("drone-root-val").textContent = midiToName(droneRootMidi);
+
+  if (enabled && !engineRunning) {
+    await startEngine(false);
+  }
+  if (engineRunning) {
+    await invoke("set_drone_config", {
+      enabled,
+      rootMidi: droneRootMidi,
+      voicing: droneVoicing,
+      gain: droneGain,
+    });
+  }
+  if (!enabled) updateCueBanner();
 }
 
 // =========================================================================
@@ -1859,9 +2076,30 @@ async function pollLoop(now = performance.now()) {
         const lesson = await invoke<LessonStateSnapshot>("get_lesson_state");
         updateLoopBar(lesson.stage);
         const step = activeChromaticStep();
-        const root = lesson.stage === "Idle" ? step.root_midi : lesson.root_midi;
         const hideTrace = blindMode && lesson.stage === "Sing";
-        drawCorridorCanvas("pitch-canvas", selectedExercise, root, lesson, tSnap.center_midi, hideTrace);
+        if (tSnap.drone_active && lesson.stage === "Idle") {
+          dronePitchHistory.push(tSnap.center_midi);
+          if (dronePitchHistory.length > 180) dronePitchHistory.shift();
+          $("studio-ex-title").textContent = t("drone.canvasTitle");
+          $("studio-ex-tip").textContent = t("drone.canvasTip");
+          $("studio-key-label").textContent = `${midiToName(tSnap.drone_root_midi)} · ${droneVoicing}`;
+          $("studio-phonetic").textContent = tSnap.is_voiced
+            ? `${tSnap.note_name} (${tSnap.cents_from_nearest >= 0 ? "+" : ""}${tSnap.cents_from_nearest.toFixed(0)} c)`
+            : "--";
+          $("canvas-overlay").classList.add("hidden");
+          drawDroneCanvas(tSnap.drone_root_midi, tSnap.center_midi);
+        } else {
+          if (droneEnabled && !tSnap.drone_active) {
+            droneEnabled = false;
+            $("drone-pill").textContent = "OFF";
+            $("drone-pill").style.color = "";
+            $("btn-drone-toggle").textContent = t("drone.start");
+            $("btn-drone-toggle").classList.remove("btn-recording");
+            updateCueBanner();
+          }
+          const root = lesson.stage === "Idle" ? step.root_midi : lesson.root_midi;
+          drawCorridorCanvas("pitch-canvas", selectedExercise, root, lesson, tSnap.center_midi, hideTrace);
+        }
 
         const overlay = $("canvas-overlay");
         if (lesson.stage === "Contextualize" && selectedExercise) {
@@ -1907,7 +2145,16 @@ async function pollLoop(now = performance.now()) {
           $("insp-hnr-val").textContent = t("insp.clarity", { db: ins.relative_hnr_db.toFixed(1) });
           $("insp-hnr-bar").style.width = `${Math.min(100, (ins.relative_hnr_db / 28.0) * 100)}%`;
           drawHistogramCanvas(ins.cent_histogram, ins.mean_bias_cents);
-          drawFormantPad(ins);
+          if (ins.spectrum_bins && ins.spectrum_bins.length > 0) {
+            spectrogramHistory.push(ins.spectrum_bins);
+            if (spectrogramHistory.length > 120) spectrogramHistory.shift();
+          }
+          if (inspectorResTab === "lpc") {
+            drawFormantPad(ins);
+          } else {
+            drawSpectrogramCanvas();
+            $("insp-lpc-status").textContent = t("insp.specStatus");
+          }
 
           if (ins.onset_count > 0 && ins.last_onset_timing_ms !== null) {
             const lastMs = ins.last_onset_timing_ms;
@@ -2204,6 +2451,73 @@ function wireEvents() {
 
   $("btn-toggle-inspector").addEventListener("click", () => setInspectorOpen(!inspectorOpen));
   $("btn-close-inspector").addEventListener("click", () => setInspectorOpen(false));
+  $("btn-insp-tab-lpc").addEventListener("click", () => {
+    inspectorResTab = "lpc";
+    $("btn-insp-tab-lpc").classList.add("active");
+    $("btn-insp-tab-spec").classList.remove("active");
+    $("formant-canvas").classList.remove("hidden");
+    $("spec-canvas").classList.add("hidden");
+  });
+  $("btn-insp-tab-spec").addEventListener("click", () => {
+    inspectorResTab = "spec";
+    $("btn-insp-tab-spec").classList.add("active");
+    $("btn-insp-tab-lpc").classList.remove("active");
+    $("spec-canvas").classList.remove("hidden");
+    $("formant-canvas").classList.add("hidden");
+    drawSpectrogramCanvas();
+  });
+
+  $("btn-drone-toggle").addEventListener("click", () => applyDroneConfig(!droneEnabled));
+  $("btn-drone-prev").addEventListener("click", () => {
+    droneRootMidi = Math.max(36, droneRootMidi - 1);
+    $("drone-root-val").textContent = midiToName(droneRootMidi);
+    if (droneEnabled) applyDroneConfig(true);
+  });
+  $("btn-drone-next").addEventListener("click", () => {
+    droneRootMidi = Math.min(72, droneRootMidi + 1);
+    $("drone-root-val").textContent = midiToName(droneRootMidi);
+    if (droneEnabled) applyDroneConfig(true);
+  });
+  document.querySelectorAll("#drone-voicing-seg .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      droneVoicing = btn.getAttribute("data-voicing") as "WarmFifth" | "Tanpura" | "OctaveRoot";
+      document.querySelectorAll("#drone-voicing-seg .seg-btn").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      if (droneEnabled) applyDroneConfig(true);
+    });
+  });
+  $<HTMLInputElement>("drone-gain").addEventListener("input", (e) => {
+    const pct = parseInt((e.target as HTMLInputElement).value, 10);
+    droneGain = pct / 100.0;
+    $("drone-gain-val").textContent = `${pct}%`;
+    if (droneEnabled) applyDroneConfig(true);
+  });
+
+  $<HTMLInputElement>("input-pack-file").addEventListener("change", async (e) => {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    try {
+      const jsonText = await file.text();
+      const pack = await invoke<ExercisePack>("import_exercise_pack", { jsonText });
+      await loadExercises();
+      setStatus(t("pack.loaded", { name: pack.name, n: pack.exercises.length }));
+    } catch (err) {
+      setStatus(`${err}`);
+    } finally {
+      (e.target as HTMLInputElement).value = "";
+    }
+  });
+  $("btn-pack-template").addEventListener("click", async () => {
+    const json = await invoke<string>("get_exercise_pack_template");
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "cowssitura-pack-template.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  });
   $("btn-reset-hist").addEventListener("click", async () => {
     if (engineRunning) await invoke("reset_inspector_histogram");
   });
@@ -2213,8 +2527,10 @@ function wireEvents() {
     if (!file) return;
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
-      const imported = await invoke<MelodyPhrase>("import_midi_bytes", {
-        title: file.name.replace(/\.(mid|midi)$/i, ""),
+      const ext = file.name.split(".").pop()?.toLowerCase() ?? "mid";
+      const imported = await invoke<MelodyPhrase>("import_phrase_file", {
+        title: file.name.replace(/\.(mid|midi|musicxml|xml)$/i, ""),
+        ext,
         bytes: Array.from(buf),
       });
       await loadMelodyPhrases();
@@ -2308,6 +2624,8 @@ function wireEvents() {
         invoke("stop_exercise_step");
       } else if (e.key.toLowerCase() === "m") {
         $("btn-studio-mirror").click();
+      } else if (e.key.toLowerCase() === "d") {
+        applyDroneConfig(!droneEnabled);
       } else if (e.key.toLowerCase() === "i" && !isBeginner()) {
         setInspectorOpen(!inspectorOpen);
       } else if (e.key === "ArrowRight") {

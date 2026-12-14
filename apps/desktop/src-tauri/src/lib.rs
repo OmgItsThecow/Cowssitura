@@ -6,8 +6,10 @@ use audio_engine::{
     CH_PIANO,
 };
 use dsp_core::calibration::CalibrationProfile;
+use dsp_core::drone::{DroneConfig, DroneVoicing};
 use dsp_core::exercise::{
-    builtin_exercises, generate_chromatic_plan, ChromaticStep, ExerciseSpec,
+    builtin_exercises, generate_chromatic_plan, sample_exercise_pack_json, ChromaticStep,
+    ExercisePack, ExerciseSpec,
 };
 use dsp_core::inspector::InspectorSnapshot;
 use dsp_core::midi_looper::{builtin_melody_phrases, MelodyPhrase};
@@ -22,6 +24,21 @@ struct AppState {
     saved_profile: Mutex<Option<VocalProfile>>,
     journal: Mutex<OfflineJournalStore>,
     melody_phrases: Mutex<Vec<MelodyPhrase>>,
+    exercise_packs: Mutex<Vec<ExercisePack>>,
+}
+
+fn find_exercise(state: &AppState, id: &str) -> Option<ExerciseSpec> {
+    if let Some(ex) = builtin_exercises().into_iter().find(|e| e.id == id) {
+        return Some(ex);
+    }
+    if let Ok(packs) = state.exercise_packs.lock() {
+        for pack in packs.iter() {
+            if let Some(ex) = pack.exercises.iter().find(|e| e.id == id) {
+                return Some(ex.clone());
+            }
+        }
+    }
+    None
 }
 
 fn default_safe_profile() -> VocalProfile {
@@ -160,9 +177,7 @@ fn get_chromatic_plan(
     exercise_id: String,
     custom_profile: Option<VocalProfile>,
 ) -> Result<Vec<ChromaticStep>, String> {
-    let ex = builtin_exercises()
-        .into_iter()
-        .find(|e| e.id == exercise_id)
+    let ex = find_exercise(&state, &exercise_id)
         .ok_or_else(|| format!("Exercise not found: {exercise_id}"))?;
 
     let profile = if let Some(p) = custom_profile {
@@ -189,9 +204,7 @@ fn start_exercise_step(
     use_v7_modulation: bool,
     guide_level: f32,
 ) -> Result<(), String> {
-    let ex = builtin_exercises()
-        .into_iter()
-        .find(|e| e.id == exercise_id)
+    let ex = find_exercise(&state, &exercise_id)
         .ok_or_else(|| format!("Exercise not found: {exercise_id}"))?;
 
     let mut guard = state.engine.lock().map_err(|e| e.to_string())?;
@@ -228,21 +241,93 @@ fn list_melody_phrases(state: State<'_, AppState>) -> Result<Vec<MelodyPhrase>, 
 }
 
 #[tauri::command]
-fn import_midi_bytes(
+fn set_drone_config(
+    state: State<'_, AppState>,
+    enabled: bool,
+    root_midi: i32,
+    voicing: DroneVoicing,
+    gain: f32,
+) -> Result<(), String> {
+    let mut guard = state.engine.lock().map_err(|e| e.to_string())?;
+    let engine = guard
+        .as_mut()
+        .ok_or_else(|| "Audio engine not started yet".to_string())?;
+    engine.set_drone(DroneConfig {
+        enabled,
+        root_midi,
+        voicing,
+        gain,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn list_exercise_packs(state: State<'_, AppState>) -> Result<Vec<ExercisePack>, String> {
+    let guard = state.exercise_packs.lock().map_err(|e| e.to_string())?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+fn import_exercise_pack(
+    state: State<'_, AppState>,
+    json_text: String,
+) -> Result<ExercisePack, String> {
+    let pack = {
+        let store = state.journal.lock().map_err(|e| e.to_string())?;
+        store
+            .save_exercise_pack(&json_text)
+            .map_err(|e| e.to_string())?
+    };
+    let mut guard = state.exercise_packs.lock().map_err(|e| e.to_string())?;
+    guard.retain(|p| p.id != pack.id);
+    guard.push(pack.clone());
+    Ok(pack)
+}
+
+#[tauri::command]
+fn delete_exercise_pack(state: State<'_, AppState>, pack_id: String) -> Result<(), String> {
+    {
+        let store = state.journal.lock().map_err(|e| e.to_string())?;
+        store
+            .delete_exercise_pack(&pack_id)
+            .map_err(|e| e.to_string())?;
+    }
+    let mut guard = state.exercise_packs.lock().map_err(|e| e.to_string())?;
+    guard.retain(|p| p.id != pack_id);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_exercise_pack_template() -> String {
+    sample_exercise_pack_json()
+}
+
+#[tauri::command]
+fn import_phrase_file(
     state: State<'_, AppState>,
     title: String,
+    ext: String,
     bytes: Vec<u8>,
 ) -> Result<MelodyPhrase, String> {
     let phrase = {
         let store = state.journal.lock().map_err(|e| e.to_string())?;
         store
-            .save_custom_midi(&title, &bytes)
+            .save_custom_phrase(&title, &ext, &bytes)
             .map_err(|e| e.to_string())?
     };
     let mut guard = state.melody_phrases.lock().map_err(|e| e.to_string())?;
     guard.retain(|p| p.id != phrase.id);
     guard.push(phrase.clone());
     Ok(phrase)
+}
+
+#[tauri::command]
+fn import_midi_bytes(
+    state: State<'_, AppState>,
+    title: String,
+    bytes: Vec<u8>,
+) -> Result<MelodyPhrase, String> {
+    import_phrase_file(state, title, "mid".to_string(), bytes)
 }
 
 #[tauri::command]
@@ -580,12 +665,14 @@ pub fn run() {
             let restored_profile = store.load_vocal_profile();
             let mut phrases = builtin_melody_phrases();
             phrases.extend(store.load_custom_midis());
+            let packs = store.load_exercise_packs();
 
             app.manage(AppState {
                 engine: Mutex::new(None),
                 saved_profile: Mutex::new(restored_profile),
                 journal: Mutex::new(store),
                 melody_phrases: Mutex::new(phrases),
+                exercise_packs: Mutex::new(packs),
             });
             Ok(())
         })
@@ -601,10 +688,16 @@ pub fn run() {
             set_inspector_enabled,
             reset_inspector_histogram,
             list_exercises,
+            list_exercise_packs,
+            import_exercise_pack,
+            delete_exercise_pack,
+            get_exercise_pack_template,
+            set_drone_config,
             get_chromatic_plan,
             start_exercise_step,
             stop_exercise_step,
             list_melody_phrases,
+            import_phrase_file,
             import_midi_bytes,
             delete_melody_phrase,
             start_melody_loop,

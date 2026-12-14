@@ -142,6 +142,37 @@
                 <input id="slider-gate" type="range" min="-65" max="-25" step="0.5" value="-52" />
               </div>
             </details>
+
+          <details id="drone-fold" class="customize-fold">
+            <summary class="drone-summary">
+              <span data-i18n="drone.title">Drone / Tanpura</span>
+              <span id="drone-pill" class="mono small-val">OFF</span>
+            </summary>
+            <div class="customize-body">
+              <div class="drone-top-row">
+                <button id="btn-drone-toggle" class="btn btn-secondary" type="button" data-i18n="drone.start">
+                  ▶ Start Drone
+                </button>
+                <div class="drone-root-step">
+                  <button id="btn-drone-prev" class="mini-seg-btn" type="button">−</button>
+                  <span id="drone-root-val" class="mono small-val" style="min-width: 28px; text-align: center;">C3</span>
+                  <button id="btn-drone-next" class="mini-seg-btn" type="button">+</button>
+                </div>
+              </div>
+              <div class="segmented" id="drone-voicing-seg" style="margin: 10px 0;">
+                <button class="seg-btn active" data-voicing="WarmFifth" type="button" data-i18n="drone.v5">Warm 1+5</button>
+                <button class="seg-btn" data-voicing="Tanpura" type="button" data-i18n="drone.tanpura">Tanpura</button>
+                <button class="seg-btn" data-voicing="OctaveRoot" type="button" data-i18n="drone.root">Root</button>
+              </div>
+              <div class="field" style="margin-bottom: 0;">
+                <div class="label-row">
+                  <label for="drone-gain" data-i18n="drone.vol">Drone Level</label>
+                  <span id="drone-gain-val" class="mono small-val">45%</span>
+                </div>
+                <input id="drone-gain" type="range" min="10" max="100" step="5" value="45" />
+              </div>
+            </div>
+          </details>
           </section>
 
           <!-- STEP 3: Headphone Bleed -->
@@ -374,6 +405,18 @@
           </div>
 
           <div class="sidebar-section">
+            <div class="label-row studio-only hidden" style="margin-bottom: 6px;">
+              <span class="small-label" data-i18n="pack.header">EXERCISES &amp; PACKS</span>
+              <div class="pack-actions">
+                <label class="link-btn" style="cursor: pointer;">
+                  <span data-i18n="pack.import">+ Pack</span>
+                  <input id="input-pack-file" type="file" accept=".json" style="display: none;" />
+                </label>
+                <button id="btn-pack-template" class="link-btn" type="button" data-i18n="pack.template">
+                  Template
+                </button>
+              </div>
+            </div>
             <div id="exercise-list" class="exercise-list"></div>
           </div>
 
@@ -405,6 +448,37 @@
                     <button class="mini-seg-btn" data-beats="4" type="button">4</button>
                   </div>
                 </div>
+              </div>
+            </div>
+          </details>
+
+          <details id="drone-fold" class="customize-fold">
+            <summary class="drone-summary">
+              <span data-i18n="drone.title">Drone / Tanpura</span>
+              <span id="drone-pill" class="mono small-val">OFF</span>
+            </summary>
+            <div class="customize-body">
+              <div class="drone-top-row">
+                <button id="btn-drone-toggle" class="btn btn-secondary" type="button" data-i18n="drone.start">
+                  ▶ Start Drone
+                </button>
+                <div class="drone-root-step">
+                  <button id="btn-drone-prev" class="mini-seg-btn" type="button">−</button>
+                  <span id="drone-root-val" class="mono small-val" style="min-width: 28px; text-align: center;">C3</span>
+                  <button id="btn-drone-next" class="mini-seg-btn" type="button">+</button>
+                </div>
+              </div>
+              <div class="segmented" id="drone-voicing-seg" style="margin: 10px 0;">
+                <button class="seg-btn active" data-voicing="WarmFifth" type="button" data-i18n="drone.v5">Warm 1+5</button>
+                <button class="seg-btn" data-voicing="Tanpura" type="button" data-i18n="drone.tanpura">Tanpura</button>
+                <button class="seg-btn" data-voicing="OctaveRoot" type="button" data-i18n="drone.root">Root</button>
+              </div>
+              <div class="field" style="margin-bottom: 0;">
+                <div class="label-row">
+                  <label for="drone-gain" data-i18n="drone.vol">Drone Level</label>
+                  <span id="drone-gain-val" class="mono small-val">45%</span>
+                </div>
+                <input id="drone-gain" type="range" min="10" max="100" step="5" value="45" />
               </div>
             </div>
           </details>
@@ -596,11 +670,19 @@
           </div>
 
           <div class="insp-card">
-            <div class="label-row" style="margin-bottom: 4px;">
-              <span class="small-label" data-i18n="insp.lpcTitle">LPC VOWEL PAD (&lt; 350 HZ ONLY)</span>
+            <div class="label-row" style="margin-bottom: 6px;">
+              <div class="mini-seg" id="insp-res-tabs">
+                <button id="btn-insp-tab-lpc" class="mini-seg-btn active" type="button" data-i18n="insp.tabLpc">
+                  Vowel Pad
+                </button>
+                <button id="btn-insp-tab-spec" class="mini-seg-btn" type="button" data-i18n="insp.tabSpec">
+                  Spectrogram
+                </button>
+              </div>
               <span id="insp-vowel-tag" class="mono small-val">--</span>
             </div>
             <canvas id="formant-canvas" width="248" height="185"></canvas>
+            <canvas id="spec-canvas" class="hidden" width="248" height="185"></canvas>
             <div id="insp-lpc-status" class="mono small-val" style="margin-top: 6px;" data-i18n="insp.lpcWait">
               Sing a sustained vowel (&lt; 350 Hz)
             </div>
@@ -617,8 +699,8 @@
             <div class="label-row" style="margin-bottom: 8px;">
               <span class="small-label" data-i18n="lp.phrases">MELODY PHRASES</span>
               <label class="link-btn" style="cursor: pointer;">
-                <span data-i18n="lp.import">+ Import .mid</span>
-                <input id="input-midi-file" type="file" accept=".mid,.midi" style="display: none;" />
+                <span data-i18n="lp.import">+ Import .mid / .xml</span>
+                <input id="input-midi-file" type="file" accept=".mid,.midi,.musicxml,.xml" style="display: none;" />
               </label>
             </div>
             <div id="looper-phrase-list" class="exercise-list"></div>

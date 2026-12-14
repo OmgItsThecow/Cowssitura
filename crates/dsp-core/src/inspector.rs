@@ -7,7 +7,18 @@
 //! - Relative session Harmonic Clarity (`HNR` proxy in dB derived from MPM periodicity).
 //! - Cent Deviation Histogram (`-50c .. +50c` in 11 studio bins) for tuning-tendency inspection.
 
+use std::sync::Arc;
+
+use rustfft::num_complex::Complex;
+use rustfft::{Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
+
+use crate::MPM_WINDOW_SIZE;
+
+/// Number of frequency bins in the Studio Inspector `0..=5 kHz` spectrogram slice.
+pub const SPECTROGRAM_BINS: usize = 64;
+/// Upper frequency bound (Hz) for the Studio Inspector spectrogram.
+pub const SPECTROGRAM_MAX_HZ: f32 = 5000.0;
 
 /// Physics ceiling (Hz) above which LPC vowel formant estimation is suppressed.
 pub const LPC_MAX_F0_HZ: f32 = 350.0;
@@ -42,6 +53,9 @@ pub struct InspectorSnapshot {
     pub mean_onset_timing_ms: f32,
     /// Number of voiced vowel onsets measured against target beat markers.
     pub onset_count: u64,
+    /// Latest `0..=5 kHz` 64-bin spectrogram slice (`0..=255` dB intensity).
+    #[serde(default)]
+    pub spectrum_bins: Vec<u8>,
 }
 
 impl Default for InspectorSnapshot {
@@ -60,6 +74,7 @@ impl Default for InspectorSnapshot {
             last_onset_timing_ms: None,
             mean_onset_timing_ms: 0.0,
             onset_count: 0,
+            spectrum_bins: Vec::new(),
         }
     }
 }
@@ -326,4 +341,78 @@ pub fn classify_vowel_landmark(f1_hz: f32, f2_hz: f32) -> &'static str {
         })
         .map(|l| l.0)
         .unwrap_or("ah /a/")
+}
+
+/// Zero-allocation `0..=5 kHz` spectral slice extractor for the Studio Inspector Spectrogram.
+pub struct SpectrogramExtractor {
+    fft: Arc<dyn Fft<f32>>,
+    hann: Vec<f32>,
+    fft_buf: Vec<Complex<f32>>,
+}
+
+impl Default for SpectrogramExtractor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SpectrogramExtractor {
+    pub fn new() -> Self {
+        let mut planner = FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(MPM_WINDOW_SIZE);
+        let hann = (0..MPM_WINDOW_SIZE)
+            .map(|i| {
+                0.5 * (1.0
+                    - (2.0 * std::f32::consts::PI * i as f32 / (MPM_WINDOW_SIZE - 1) as f32).cos())
+            })
+            .collect();
+        Self {
+            fft,
+            hann,
+            fft_buf: vec![Complex::new(0.0, 0.0); MPM_WINDOW_SIZE],
+        }
+    }
+
+    /// Compute a 64-bin `0..=5 kHz` log-magnitude slice (`0..=255`). Zero heap allocations.
+    pub fn analyze(&mut self, samples: &[f32], sample_rate: f32) -> [u8; SPECTROGRAM_BINS] {
+        let mut out = [0_u8; SPECTROGRAM_BINS];
+        if samples.len() < MPM_WINDOW_SIZE || sample_rate <= 0.0 {
+            return out;
+        }
+
+        let norm = 2.0 / MPM_WINDOW_SIZE as f32;
+        for (i, (&s, &w)) in samples[..MPM_WINDOW_SIZE].iter().zip(self.hann.iter()).enumerate() {
+            self.fft_buf[i] = Complex::new(s * w, 0.0);
+        }
+        self.fft.process(&mut self.fft_buf);
+
+        let hz_per_fft_bin = sample_rate / MPM_WINDOW_SIZE as f32;
+        let hz_per_out_bin = SPECTROGRAM_MAX_HZ / SPECTROGRAM_BINS as f32;
+        let max_fft_bin = MPM_WINDOW_SIZE / 2;
+
+        for (b, slot) in out.iter_mut().enumerate() {
+            let f_lo = b as f32 * hz_per_out_bin;
+            let f_hi = (b + 1) as f32 * hz_per_out_bin;
+            let k_lo = ((f_lo / hz_per_fft_bin).floor() as usize).clamp(1, max_fft_bin - 1);
+            let k_hi = ((f_hi / hz_per_fft_bin).ceil() as usize).clamp(k_lo + 1, max_fft_bin);
+
+            let mut peak_mag = 0.0_f32;
+            for c in &self.fft_buf[k_lo..k_hi] {
+                let m = c.norm() * norm;
+                if m > peak_mag {
+                    peak_mag = m;
+                }
+            }
+            let db = if peak_mag <= 1.0e-6 {
+                -120.0
+            } else {
+                20.0 * peak_mag.log10()
+            };
+            // Map -75 dB .. -8 dB -> 0 .. 255
+            let scaled = ((db + 75.0) / 67.0).clamp(0.0, 1.0);
+            *slot = (scaled * 255.0).round() as u8;
+        }
+
+        out
+    }
 }

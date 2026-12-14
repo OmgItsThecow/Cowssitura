@@ -184,3 +184,126 @@ fn timing_stats_tracks_mean_and_filters_outliers() {
     assert_eq!(stats.count(), 0);
     assert_eq!(stats.last_ms(), None);
 }
+
+#[test]
+fn drone_synth_produces_finite_stereo_for_all_voicings() {
+    use dsp_core::drone::{DroneConfig, DroneSynth, DroneVoicing};
+
+    let mut synth = DroneSynth::new(48_000.0);
+    for voicing in [
+        DroneVoicing::WarmFifth,
+        DroneVoicing::Tanpura,
+        DroneVoicing::OctaveRoot,
+    ] {
+        synth.set_config(DroneConfig {
+            enabled: true,
+            root_midi: 48,
+            voicing,
+            gain: 0.6,
+        });
+        let mut energy = 0.0_f64;
+        for _ in 0..8000 {
+            let (l, r) = synth.next_stereo();
+            assert!(l.is_finite() && r.is_finite());
+            assert!(l.abs() <= 1.0 && r.abs() <= 1.0);
+            energy += (l * l + r * r) as f64;
+        }
+        assert!(energy > 0.1, "Drone voicing {voicing:?} should produce audio");
+    }
+
+    synth.set_config(DroneConfig {
+        enabled: false,
+        ..Default::default()
+    });
+    for _ in 0..10_000 {
+        let _ = synth.next_stereo();
+    }
+    assert!(!synth.is_active());
+}
+
+#[test]
+fn musicxml_parser_extracts_melody_ties_and_time_signature() {
+    use dsp_core::musicxml::parse_musicxml_bytes;
+
+    let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <work><work-title>Aria Test</work-title></work>
+  <part-list>
+    <score-part id="P1"><part-name>Vocal</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>2</divisions>
+        <time><beats>3</beats><beat-type>4</beat-type></time>
+      </attributes>
+      <sound tempo="80"/>
+      <note>
+        <pitch><step>C</step><octave>4</octave></pitch>
+        <duration>4</duration>
+        <tie type="start"/>
+      </note>
+      <note>
+        <pitch><step>C</step><octave>4</octave></pitch>
+        <duration>2</duration>
+        <tie type="stop"/>
+      </note>
+    </measure>
+    <measure number="2">
+      <note>
+        <pitch><step>E</step><alter>-1</alter><octave>4</octave></pitch>
+        <duration>2</duration>
+      </note>
+      <note>
+        <chord/>
+        <pitch><step>G</step><octave>4</octave></pitch>
+        <duration>2</duration>
+      </note>
+      <note><rest/><duration>4</duration></note>
+    </measure>
+  </part>
+</score-partwise>"#;
+
+    let phrase = parse_musicxml_bytes(xml, "Fallback".into()).expect("parse musicxml");
+    assert_eq!(phrase.title, "Aria Test");
+    assert!(phrase.id.starts_with("custom-xml-"));
+    assert_eq!(phrase.beats_per_bar, 3);
+    assert!((phrase.default_bpm - 80.0).abs() < 0.1);
+    assert_eq!(phrase.notes.len(), 2);
+    assert_eq!(phrase.notes[0].midi_note, 60);
+    assert!((phrase.notes[0].duration_beats - 3.0).abs() < 0.01); // tied 2 + 1 beats
+    assert_eq!(phrase.notes[1].midi_note, 63); // Eb4
+}
+
+#[test]
+fn exercise_pack_validator_accepts_valid_and_rejects_malformed_packs() {
+    use dsp_core::exercise::{parse_and_validate_exercise_pack, sample_exercise_pack_json};
+
+    let sample = sample_exercise_pack_json();
+    let pack = parse_and_validate_exercise_pack(&sample).expect("sample pack must validate");
+    assert_eq!(pack.exercises.len(), 2);
+    assert!(pack.id.starts_with("pack-"));
+
+    assert!(parse_and_validate_exercise_pack(r#"{"schema_version": 99, "name": "Bad", "exercises": []}"#).is_err());
+    assert!(parse_and_validate_exercise_pack(r#"{"schema_version": 1, "name": "", "exercises": []}"#).is_err());
+}
+
+#[test]
+fn spectrogram_extractor_detects_fundamental_and_singers_formant_peak() {
+    use dsp_core::inspector::{SpectrogramExtractor, SPECTROGRAM_BINS, SPECTROGRAM_MAX_HZ};
+    use dsp_core::{DEFAULT_SAMPLE_RATE, MPM_WINDOW_SIZE};
+
+    let mut ext = SpectrogramExtractor::new();
+    let mut sig = vec![0.0_f32; MPM_WINDOW_SIZE];
+    for (i, slot) in sig.iter_mut().enumerate() {
+        let t = i as f32 / DEFAULT_SAMPLE_RATE;
+        *slot = 0.5 * (std::f32::consts::TAU * 220.0 * t).sin()
+            + 0.35 * (std::f32::consts::TAU * 3000.0 * t).sin();
+    }
+
+    let bins = ext.analyze(&sig, DEFAULT_SAMPLE_RATE);
+    let bin_220 = ((220.0 / SPECTROGRAM_MAX_HZ) * SPECTROGRAM_BINS as f32).floor() as usize;
+    let bin_3000 = ((3000.0 / SPECTROGRAM_MAX_HZ) * SPECTROGRAM_BINS as f32).floor() as usize;
+    assert!(bins[bin_220] > 180, "Expected strong 220 Hz peak, got {}", bins[bin_220]);
+    assert!(bins[bin_3000] > 160, "Expected strong 3 kHz peak, got {}", bins[bin_3000]);
+}

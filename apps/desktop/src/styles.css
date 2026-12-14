@@ -717,13 +717,50 @@ input[type="range"] {
   border: 1px solid var(--border);
 }
 
-#formant-canvas {
+#formant-canvas,
+#spec-canvas {
   width: 100%;
   height: 185px;
   display: block;
   border-radius: 6px;
   background: #090b0f;
   border: 1px solid var(--border);
+}
+
+.pack-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.ex-cat-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 10px 0 4px 2px;
+}
+
+.ex-cat-row .ex-cat-header {
+  margin: 0;
+}
+
+.drone-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.drone-top-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.drone-root-step {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 /* Disconnect Banner & Timing Track */

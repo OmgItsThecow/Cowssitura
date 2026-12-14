@@ -14,7 +14,7 @@ use dsp_core::dynamics::{DynamicsConfig, PitchVolumeCoupler};
 use dsp_core::exercise::{evaluate_phrase, ExerciseSpec, PhraseFeedback, PhrasePoint};
 use dsp_core::inspector::{
     clarity_to_relative_hnr_db, estimate_lpc_formants, CentHistogram, InspectorSnapshot,
-    TimingStats, LPC_MAX_F0_HZ,
+    SpectrogramExtractor, TimingStats, LPC_MAX_F0_HZ,
 };
 use dsp_core::mpm::{MpmConfig, MpmDetector};
 use dsp_core::onset::{OnsetConfig, OnsetTracker};
@@ -147,6 +147,8 @@ pub struct TelemetrySnapshot {
     pub vocal_profile: Option<VocalProfile>,
     pub monitoring_mode: MonitoringMode,
     pub stream_error: Option<String>,
+    pub drone_active: bool,
+    pub drone_root_midi: i32,
 }
 
 impl Default for TelemetrySnapshot {
@@ -178,6 +180,8 @@ impl Default for TelemetrySnapshot {
             vocal_profile: None,
             monitoring_mode: MonitoringMode::ComfortReverbOnly,
             stream_error: None,
+            drone_active: false,
+            drone_root_midi: 48,
         }
     }
 }
@@ -209,6 +213,7 @@ pub struct DspWorkerHandle {
     pub lesson_state: Arc<RwLock<LessonStateSnapshot>>,
     pub inspector_state: Arc<RwLock<InspectorSnapshot>>,
     stream_error: Arc<RwLock<Option<String>>>,
+    drone_state: Arc<RwLock<(bool, i32)>>,
     running: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
@@ -224,6 +229,10 @@ impl DspWorkerHandle {
             if err_guard.is_some() {
                 snap.stream_error = err_guard.clone();
             }
+        }
+        if let Ok(dr) = self.drone_state.read() {
+            snap.drone_active = dr.0;
+            snap.drone_root_midi = dr.1;
         }
         snap
     }
@@ -276,6 +285,7 @@ pub fn spawn_dsp_worker(
     sample_clock: Arc<AtomicU64>,
     monitoring_mode_state: Arc<RwLock<MonitoringMode>>,
     stream_error: Arc<RwLock<Option<String>>>,
+    drone_state: Arc<RwLock<(bool, i32)>>,
 ) -> DspWorkerHandle {
     let telemetry = Arc::new(RwLock::new(TelemetrySnapshot::default()));
     let lesson_state = Arc::new(RwLock::new(LessonStateSnapshot::default()));
@@ -286,6 +296,7 @@ pub fn spawn_dsp_worker(
     let l_clone = Arc::clone(&lesson_state);
     let i_clone = Arc::clone(&inspector_state);
     let e_clone = Arc::clone(&stream_error);
+    let d_clone = Arc::clone(&drone_state);
     let r_clone = Arc::clone(&running);
 
     let join = thread::Builder::new()
@@ -310,6 +321,7 @@ pub fn spawn_dsp_worker(
             let mut inspector_enabled = false;
             let mut cent_hist = CentHistogram::default();
             let mut timing_stats = TimingStats::default();
+            let mut spectrogram = SpectrogramExtractor::new();
             let mut lpc_frame_skip: u32 = 0;
 
             let mut capture = CaptureTask::None;
@@ -622,6 +634,10 @@ pub fn spawn_dsp_worker(
                             snap.profiler_high_samples = profiler.high_count();
                             snap.monitoring_mode = mode;
                             snap.stream_error = e_clone.read().ok().and_then(|g| g.clone());
+                            if let Ok(dr) = d_clone.read() {
+                                snap.drone_active = dr.0;
+                                snap.drone_root_midi = dr.1;
+                            }
                         }
 
                         // Advance active 4-Step Studio Lesson timeline & record phrase trace
@@ -747,6 +763,7 @@ pub fn spawn_dsp_worker(
                                         )
                                     };
 
+                                let spec_slice = spectrogram.analyze(&window, sample_rate);
                                 if let Ok(mut ins) = i_clone.write() {
                                     ins.lpc_active = lpc_active;
                                     ins.lpc_status = lpc_status;
@@ -765,6 +782,7 @@ pub fn spawn_dsp_worker(
                                     ins.last_onset_timing_ms = timing_stats.last_ms();
                                     ins.mean_onset_timing_ms = timing_stats.mean_ms();
                                     ins.onset_count = timing_stats.count();
+                                    ins.spectrum_bins = spec_slice.to_vec();
                                 }
                             }
                         }
@@ -783,6 +801,7 @@ pub fn spawn_dsp_worker(
         lesson_state,
         inspector_state,
         stream_error,
+        drone_state,
         running,
         join: Some(join),
     }

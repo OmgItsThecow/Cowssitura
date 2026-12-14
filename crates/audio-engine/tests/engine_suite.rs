@@ -255,3 +255,34 @@ fn offline_journal_persists_loads_and_deletes_custom_midi() {
     assert!(store.load_custom_midis().is_empty());
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn offline_journal_persists_musicxml_and_exercise_packs() {
+    use audio_engine::OfflineJournalStore;
+    use dsp_core::exercise::sample_exercise_pack_json;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "cowssitura_v11_persist_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let store = OfflineJournalStore::open(&tmp_dir).expect("open store");
+
+    let xml = br#"<score-partwise><part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration></note></measure></part></score-partwise>"#;
+    let phrase = store
+        .save_custom_phrase("Aria", "musicxml", xml)
+        .expect("save musicxml");
+    assert!(phrase.id.starts_with("custom-xml-"));
+    assert_eq!(store.load_custom_midis().len(), 1);
+    store.delete_custom_midi(&phrase.id).expect("delete musicxml");
+    assert!(store.load_custom_midis().is_empty());
+
+    let pack = store
+        .save_exercise_pack(&sample_exercise_pack_json())
+        .expect("save pack");
+    assert_eq!(store.load_exercise_packs().len(), 1);
+    store.delete_exercise_pack(&pack.id).expect("delete pack");
+    assert!(store.load_exercise_packs().is_empty());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

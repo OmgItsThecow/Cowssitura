@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dsp_core::calibration::CalibrationProfile;
+use dsp_core::exercise::{parse_and_validate_exercise_pack, ExercisePack};
 use dsp_core::midi_looper::{parse_smf_bytes, MelodyPhrase};
+use dsp_core::musicxml::parse_musicxml_bytes;
 use dsp_core::profiler::VocalProfile;
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +49,7 @@ impl OfflineJournalStore {
         let root = root_dir.as_ref().to_path_buf();
         fs::create_dir_all(root.join("takes"))?;
         fs::create_dir_all(root.join("phrases"))?;
+        fs::create_dir_all(root.join("packs"))?;
         Ok(Self { root_dir: root })
     }
 
@@ -109,11 +112,21 @@ impl OfflineJournalStore {
         Ok(self.root_dir.join("phrases").join(file_name))
     }
 
-    /// Parse and persist an imported `.mid` file so it remains available across restarts.
-    pub fn save_custom_midi(&self, title: &str, bytes: &[u8]) -> Result<MelodyPhrase> {
-        let phrase =
-            parse_smf_bytes(bytes, title.to_string()).map_err(AudioEngineError::InvalidState)?;
-        let fname = format!("{}.mid", phrase.id);
+    /// Parse and persist an imported `.mid` or `.musicxml`/`.xml` file so it remains available across restarts.
+    pub fn save_custom_phrase(
+        &self,
+        title: &str,
+        ext: &str,
+        bytes: &[u8],
+    ) -> Result<MelodyPhrase> {
+        let ext_lower = ext.trim().to_ascii_lowercase();
+        let is_xml = ext_lower == "xml" || ext_lower == "musicxml";
+        let phrase = if is_xml {
+            parse_musicxml_bytes(bytes, title.to_string()).map_err(AudioEngineError::InvalidState)?
+        } else {
+            parse_smf_bytes(bytes, title.to_string()).map_err(AudioEngineError::InvalidState)?
+        };
+        let fname = format!("{}.{}", phrase.id, if is_xml { "musicxml" } else { "mid" });
         let path = self.safe_phrase_path(&fname)?;
         fs::write(path, bytes)?;
 
@@ -130,7 +143,12 @@ impl OfflineJournalStore {
         Ok(phrase)
     }
 
-    /// Load all persisted custom `.mid` phrases from disk.
+    /// Parse and persist an imported `.mid` file so it remains available across restarts.
+    pub fn save_custom_midi(&self, title: &str, bytes: &[u8]) -> Result<MelodyPhrase> {
+        self.save_custom_phrase(title, "mid", bytes)
+    }
+
+    /// Load all persisted custom `.mid` and `.musicxml` phrases from disk.
     pub fn load_custom_midis(&self) -> Vec<MelodyPhrase> {
         let mut out = Vec::new();
         for meta in self.read_phrase_index() {
@@ -140,11 +158,67 @@ impl OfflineJournalStore {
             let Ok(bytes) = fs::read(path) else {
                 continue;
             };
-            if let Ok(phrase) = parse_smf_bytes(&bytes, meta.title) {
+            let parsed = if meta.filename.ends_with(".musicxml") || meta.filename.ends_with(".xml")
+            {
+                parse_musicxml_bytes(&bytes, meta.title)
+            } else {
+                parse_smf_bytes(&bytes, meta.title)
+            };
+            if let Ok(phrase) = parsed {
                 out.push(phrase);
             }
         }
         out
+    }
+
+    fn safe_pack_path(&self, fname: &str) -> Result<PathBuf> {
+        let file_name = Path::new(fname)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty() && *n == fname)
+            .ok_or_else(|| AudioEngineError::InvalidState("Invalid pack filename".into()))?;
+        Ok(self.root_dir.join("packs").join(file_name))
+    }
+
+    /// Validate and persist a community Exercise Pack JSON file.
+    pub fn save_exercise_pack(&self, json_str: &str) -> Result<ExercisePack> {
+        let pack =
+            parse_and_validate_exercise_pack(json_str).map_err(AudioEngineError::InvalidState)?;
+        let fname = format!("{}.json", pack.id);
+        let path = self.safe_pack_path(&fname)?;
+        let normalized = serde_json::to_string_pretty(&pack)
+            .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
+        fs::write(path, normalized)?;
+        Ok(pack)
+    }
+
+    /// Load all persisted community Exercise Packs from disk.
+    pub fn load_exercise_packs(&self) -> Vec<ExercisePack> {
+        let mut out = Vec::new();
+        let Ok(entries) = fs::read_dir(self.root_dir.join("packs")) else {
+            return out;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    if let Ok(pack) = parse_and_validate_exercise_pack(&raw) {
+                        out.push(pack);
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    /// Delete a persisted community Exercise Pack by ID.
+    pub fn delete_exercise_pack(&self, pack_id: &str) -> Result<()> {
+        let fname = format!("{pack_id}.json");
+        if let Ok(path) = self.safe_pack_path(&fname) {
+            let _ = fs::remove_file(path);
+        }
+        Ok(())
     }
 
     /// Delete a persisted custom `.mid` phrase and its `.mid` file.
