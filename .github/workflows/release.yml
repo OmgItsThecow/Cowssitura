@@ -56,7 +56,7 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "Cowssitura ${{ github.ref_name }}"
           releaseBody: "Offline studio vocal coach and ear trainer. See the assets below for Windows and Linux packages."
-          releaseDraft: true
+          releaseDraft: false
 
   ios-check:
     name: iOS Build Check (macOS)
