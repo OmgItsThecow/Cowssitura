@@ -6,13 +6,13 @@
 //! - Latency-compensated Vocal Mirror ring-buffer recorder & instant playback
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 
 use cpal::traits::{DeviceTrait, StreamTrait};
-use cpal::{BufferSize, SampleRate, Stream, StreamConfig};
+use cpal::{BufferSize, SampleFormat, SampleRate, Stream, StreamConfig};
 use dsp_core::calibration::{generate_latency_chirp, CalibrationProfile};
 use dsp_core::drone::{DroneConfig, DroneSynth};
 use dsp_core::exercise::ExerciseSpec;
@@ -61,12 +61,102 @@ pub enum AudioRtCommand {
         prefer_last_phrase: bool,
     },
     PlayExternalTake { take: VocalMirrorTake, gain: f32 },
-    ExtractTake {
-        duration_secs: f32,
-        prefer_last_phrase: bool,
-        reply: mpsc::Sender<VocalMirrorTake>,
-    },
     StopVocalMirror,
+}
+
+/// Lock-free single-writer / non-RT-reader ring buffer mirroring the Vocal Mirror
+/// so `capture_latest_take` never allocates or blocks inside the RT audio callback.
+struct AtomicMirrorRing {
+    sample_rate: u32,
+    capacity: usize,
+    mic: Box<[AtomicU32]>,
+    ref_l: Box<[AtomicU32]>,
+    ref_r: Box<[AtomicU32]>,
+    write_pos: AtomicUsize,
+    total_written: AtomicU64,
+    last_phrase_end: AtomicU64,
+    last_phrase_len: AtomicUsize,
+    rtt_samples: AtomicUsize,
+}
+
+impl AtomicMirrorRing {
+    fn new(sample_rate: u32, max_seconds: f32, initial_rtt: usize) -> Self {
+        let capacity = ((sample_rate as f32 * max_seconds).ceil() as usize).max(4096);
+        let alloc_zeros = || (0..capacity).map(|_| AtomicU32::new(0)).collect();
+        Self {
+            sample_rate,
+            capacity,
+            mic: alloc_zeros(),
+            ref_l: alloc_zeros(),
+            ref_r: alloc_zeros(),
+            write_pos: AtomicUsize::new(0),
+            total_written: AtomicU64::new(0),
+            last_phrase_end: AtomicU64::new(0),
+            last_phrase_len: AtomicUsize::new(0),
+            rtt_samples: AtomicUsize::new(initial_rtt),
+        }
+    }
+
+    #[inline]
+    fn push_frame(&self, mic: f32, ref_l: f32, ref_r: f32) {
+        let pos = self.write_pos.load(Ordering::Relaxed);
+        self.mic[pos].store(mic.to_bits(), Ordering::Relaxed);
+        self.ref_l[pos].store(ref_l.to_bits(), Ordering::Relaxed);
+        self.ref_r[pos].store(ref_r.to_bits(), Ordering::Relaxed);
+        let next = if pos + 1 >= self.capacity { 0 } else { pos + 1 };
+        self.write_pos.store(next, Ordering::Relaxed);
+        self.total_written.fetch_add(1, Ordering::Release);
+    }
+
+    #[inline]
+    fn set_last_phrase(&self, end_written: u64, len_samples: usize) {
+        self.last_phrase_end.store(end_written, Ordering::Release);
+        self.last_phrase_len.store(len_samples, Ordering::Release);
+    }
+
+    #[inline]
+    fn set_rtt_samples(&self, rtt: usize) {
+        self.rtt_samples.store(rtt, Ordering::Release);
+    }
+
+    fn extract_take(&self, duration_secs: f32, prefer_last_phrase: bool) -> VocalMirrorTake {
+        let total = self.total_written.load(Ordering::Acquire);
+        let rtt = self.rtt_samples.load(Ordering::Acquire);
+        let bm_end = self.last_phrase_end.load(Ordering::Acquire);
+        let bm_len = self.last_phrase_len.load(Ordering::Acquire);
+
+        let (end_w, dur_s) = if prefer_last_phrase && bm_len > 0 && bm_end > 0 {
+            (bm_end, bm_len)
+        } else {
+            (total, (duration_secs * self.sample_rate as f32) as usize)
+        };
+
+        let clamped_end = end_w.min(total);
+        let max_avail = (clamped_end as usize).min(self.capacity.saturating_sub(rtt));
+        let len = dur_s.min(max_avail);
+
+        let mut vocal_mono = Vec::with_capacity(len);
+        let mut ref_left = Vec::with_capacity(len);
+        let mut ref_right = Vec::with_capacity(len);
+
+        if len > 0 {
+            let start_w = clamped_end - len as u64;
+            for i in 0..len {
+                let ref_idx = ((start_w + i as u64) as usize) % self.capacity;
+                let mic_idx = ((start_w + i as u64 + rtt as u64) as usize) % self.capacity;
+                vocal_mono.push(f32::from_bits(self.mic[mic_idx].load(Ordering::Relaxed)));
+                ref_left.push(f32::from_bits(self.ref_l[ref_idx].load(Ordering::Relaxed)));
+                ref_right.push(f32::from_bits(self.ref_r[ref_idx].load(Ordering::Relaxed)));
+            }
+        }
+
+        VocalMirrorTake {
+            sample_rate: self.sample_rate,
+            vocal_mono,
+            ref_left,
+            ref_right,
+        }
+    }
 }
 
 struct EngineReadyParts {
@@ -75,6 +165,7 @@ struct EngineReadyParts {
     calibration: CalibrationProfile,
     monitoring_mode: Arc<RwLock<MonitoringMode>>,
     drone_state: Arc<RwLock<(bool, i32)>>,
+    capture_ring: Arc<AtomicMirrorRing>,
     rt_cmd_tx: Producer<AudioRtCommand>,
     worker_cmd_tx: Producer<WorkerCommand>,
     worker: DspWorkerHandle,
@@ -96,6 +187,7 @@ pub struct StudioAudioEngine {
     calibration: CalibrationProfile,
     monitoring_mode: Arc<RwLock<MonitoringMode>>,
     drone_state: Arc<RwLock<(bool, i32)>>,
+    capture_ring: Arc<AtomicMirrorRing>,
     rt_cmd_tx: Producer<AudioRtCommand>,
     worker_cmd_tx: Producer<WorkerCommand>,
     worker: DspWorkerHandle,
@@ -187,7 +279,16 @@ impl StudioAudioEngine {
                     let stream_error: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
                     let drone_state: Arc<RwLock<(bool, i32)>> = Arc::new(RwLock::new((false, 48)));
 
-                    let worker = spawn_dsp_worker(
+                    struct WorkerDropGuard(Option<DspWorkerHandle>);
+                    impl Drop for WorkerDropGuard {
+                        fn drop(&mut self) {
+                            if let Some(mut w) = self.0.take() {
+                                w.stop();
+                            }
+                        }
+                    }
+
+                    let mut worker_guard = WorkerDropGuard(Some(spawn_dsp_worker(
                         sample_rate as f32,
                         mic_to_dsp_rx,
                         worker_cmd_rx,
@@ -195,7 +296,7 @@ impl StudioAudioEngine {
                         Arc::clone(&monitoring_mode),
                         Arc::clone(&stream_error),
                         Arc::clone(&drone_state),
-                    );
+                    )));
 
                     let mut synth =
                         AccompanimentSynth::from_sf2_bytes(&sf2_owned, sample_rate, 4096)?;
@@ -203,6 +304,8 @@ impl StudioAudioEngine {
                         ComfortReverb::new(sample_rate as f32, ComfortReverbParams::default());
                     let mut drone = DroneSynth::new(sample_rate as f32);
                     let mut mirror_recorder = VocalMirrorRecorder::new(sample_rate, 60.0);
+                    let capture_ring = Arc::new(AtomicMirrorRing::new(sample_rate, 60.0, cal.rtt_samples));
+                    let capture_ring_rt = Arc::clone(&capture_ring);
                     let mut mirror_player = MirrorPlaybackCursor::new();
                     let mut pending_phrase: Option<(u64, usize)> = None;
                     let mut last_phrase_bookmark: Option<(u64, usize)> = None;
@@ -219,35 +322,69 @@ impl StudioAudioEngine {
 
                     let in_ch = in_config.channels as usize;
                     let in_err_state = Arc::clone(&stream_error);
-                    let input_stream = in_device
-                        .build_input_stream(
+                    let in_format = in_default.sample_format();
+                    let in_err_cb = move |err| {
+                        eprintln!("[cowssitura] input stream error: {err}");
+                        if let Ok(mut g) = in_err_state.write() {
+                            if g.is_none() {
+                                *g = Some(format!("Input audio device disconnected ({err})"));
+                            }
+                        }
+                    };
+                    let mut push_in_sample = move |mono: f32| {
+                        let _ = mic_to_dsp_tx.push(mono);
+                        let _ = mic_to_out_tx.push(mono);
+                    };
+                    let input_stream = match in_format {
+                        SampleFormat::F32 => in_device.build_input_stream(
                             &in_config,
                             move |data: &[f32], _: &cpal::InputCallbackInfo| {
                                 for frame in data.chunks(in_ch) {
                                     let mono = frame.iter().copied().sum::<f32>() / in_ch as f32;
-                                    let _ = mic_to_dsp_tx.push(mono);
-                                    let _ = mic_to_out_tx.push(mono);
+                                    push_in_sample(mono);
                                 }
                             },
-                            move |err| {
-                                eprintln!("[cowssitura] input stream error: {err}");
-                                if let Ok(mut g) = in_err_state.write() {
-                                    if g.is_none() {
-                                        *g = Some(format!("Input audio device disconnected ({err})"));
-                                    }
-                                }
-                            },
+                            in_err_cb,
                             None,
-                        )
-                        .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
+                        ),
+                        SampleFormat::I16 => in_device.build_input_stream(
+                            &in_config,
+                            move |data: &[i16], _: &cpal::InputCallbackInfo| {
+                                for frame in data.chunks(in_ch) {
+                                    let sum: f32 = frame.iter().map(|&s| s as f32 / 32768.0).sum();
+                                    push_in_sample(sum / in_ch as f32);
+                                }
+                            },
+                            in_err_cb,
+                            None,
+                        ),
+                        SampleFormat::U16 => in_device.build_input_stream(
+                            &in_config,
+                            move |data: &[u16], _: &cpal::InputCallbackInfo| {
+                                for frame in data.chunks(in_ch) {
+                                    let sum: f32 = frame
+                                        .iter()
+                                        .map(|&s| (s as f32 - 32768.0) / 32768.0)
+                                        .sum();
+                                    push_in_sample(sum / in_ch as f32);
+                                }
+                            },
+                            in_err_cb,
+                            None,
+                        ),
+                        other => {
+                            return Err(AudioEngineError::Stream(format!(
+                                "Unsupported input sample format: {other:?}"
+                            )))
+                        }
+                    }
+                    .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
 
                     let out_ch = out_config.channels as usize;
                     let sr = out_config.sample_rate.0;
                     let clock = Arc::clone(&sample_clock);
-                    let output_stream = out_device
-                        .build_output_stream(
-                            &out_config,
-                            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    let out_format = out_default.sample_format();
+                    let mut render_out = move |data: &mut [f32]| {
                                 let frames = data.len() / out_ch;
                                 let block_start = clock.load(Ordering::Relaxed);
 
@@ -360,7 +497,8 @@ impl StudioAudioEngine {
                                             drone.set_config(cfg);
                                         }
                                         AudioRtCommand::SetRttSamples(s) => {
-                                            calibrated_rtt_samples = s
+                                            calibrated_rtt_samples = s;
+                                            capture_ring_rt.set_rtt_samples(s);
                                         }
                                         AudioRtCommand::TriggerChirp(c) => {
                                             chirp_buf = Some(c);
@@ -407,34 +545,6 @@ impl StudioAudioEngine {
                                             synth.all_notes_off();
                                             mirror_player.start(take, 0.0, gain);
                                         }
-                                        AudioRtCommand::ExtractTake {
-                                            duration_secs,
-                                            prefer_last_phrase,
-                                            reply,
-                                        } => {
-                                            let (end_w, dur_s) = if prefer_last_phrase {
-                                                if let Some((bm_end, bm_dur)) = last_phrase_bookmark
-                                                {
-                                                    (bm_end, bm_dur)
-                                                } else {
-                                                    (
-                                                        mirror_recorder.total_written(),
-                                                        (duration_secs * sr as f32) as usize,
-                                                    )
-                                                }
-                                            } else {
-                                                (
-                                                    mirror_recorder.total_written(),
-                                                    (duration_secs * sr as f32) as usize,
-                                                )
-                                            };
-                                            let take = mirror_recorder.extract_aligned_take_at(
-                                                end_w,
-                                                dur_s,
-                                                calibrated_rtt_samples,
-                                            );
-                                            let _ = reply.send(take);
-                                        }
                                         AudioRtCommand::StopVocalMirror => {
                                             queued_mirror_replay = None;
                                             mirror_player.stop();
@@ -467,12 +577,14 @@ impl StudioAudioEngine {
                                         let (dr_l, dr_r) = drone.next_stereo();
 
                                         mirror_recorder.push_frame(mic, sl + dr_l, sr_s + dr_r);
+                                        capture_ring_rt.push_frame(mic, sl + dr_l, sr_s + dr_r);
 
                                         if let Some((target_clock, sing_samples)) = pending_phrase {
                                             let cur_clock = chunk_start + i as u64 + 1;
                                             if cur_clock >= target_clock {
                                                 let end_w = mirror_recorder.total_written();
                                                 last_phrase_bookmark = Some((end_w, sing_samples));
+                                                capture_ring_rt.set_last_phrase(end_w, sing_samples);
                                                 pending_phrase = None;
                                                 if let Some((vg, pg)) = queued_mirror_replay.take() {
                                                     mirror_player.start_ring_window(
@@ -533,18 +645,62 @@ impl StudioAudioEngine {
                                 }
 
                                 clock.fetch_add(frames as u64, Ordering::Relaxed);
+                            };
+                    let out_err_cb = move |err| {
+                        eprintln!("[cowssitura] output stream error: {err}");
+                        if let Ok(mut g) = stream_error.write() {
+                            if g.is_none() {
+                                *g = Some(format!("Output audio device disconnected ({err})"));
+                            }
+                        }
+                    };
+                    let mut mix_buf = vec![0.0_f32; 4096 * out_ch.max(1)];
+                    let output_stream = match out_format {
+                        SampleFormat::F32 => out_device.build_output_stream(
+                            &out_config,
+                            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                                render_out(data);
                             },
-                            move |err| {
-                                eprintln!("[cowssitura] output stream error: {err}");
-                                if let Ok(mut g) = stream_error.write() {
-                                    if g.is_none() {
-                                        *g = Some(format!("Output audio device disconnected ({err})"));
-                                    }
+                            out_err_cb,
+                            None,
+                        ),
+                        SampleFormat::I16 => out_device.build_output_stream(
+                            &out_config,
+                            move |data: &mut [i16], _: &cpal::OutputCallbackInfo| {
+                                let n = data.len();
+                                if mix_buf.len() < n {
+                                    mix_buf.resize(n, 0.0);
+                                }
+                                render_out(&mut mix_buf[..n]);
+                                for (dst, &src) in data.iter_mut().zip(mix_buf[..n].iter()) {
+                                    *dst = (src.clamp(-1.0, 1.0) * 32767.0) as i16;
                                 }
                             },
+                            out_err_cb,
                             None,
-                        )
-                        .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
+                        ),
+                        SampleFormat::U16 => out_device.build_output_stream(
+                            &out_config,
+                            move |data: &mut [u16], _: &cpal::OutputCallbackInfo| {
+                                let n = data.len();
+                                if mix_buf.len() < n {
+                                    mix_buf.resize(n, 0.0);
+                                }
+                                render_out(&mut mix_buf[..n]);
+                                for (dst, &src) in data.iter_mut().zip(mix_buf[..n].iter()) {
+                                    *dst = ((src.clamp(-1.0, 1.0) * 32767.0) + 32768.0) as u16;
+                                }
+                            },
+                            out_err_cb,
+                            None,
+                        ),
+                        other => {
+                            return Err(AudioEngineError::Stream(format!(
+                                "Unsupported output sample format: {other:?}"
+                            )))
+                        }
+                    }
+                    .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
 
                     input_stream
                         .play()
@@ -553,6 +709,11 @@ impl StudioAudioEngine {
                         .play()
                         .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
 
+                    let worker = worker_guard
+                        .0
+                        .take()
+                        .ok_or_else(|| AudioEngineError::InvalidState("DSP worker missing".into()))?;
+
                     Ok(EngineHostParts {
                         ready: EngineReadyParts {
                             sample_rate,
@@ -560,6 +721,7 @@ impl StudioAudioEngine {
                             calibration: cal,
                             monitoring_mode,
                             drone_state,
+                            capture_ring,
                             rt_cmd_tx,
                             worker_cmd_tx,
                             worker,
@@ -592,6 +754,7 @@ impl StudioAudioEngine {
             calibration: ready.calibration,
             monitoring_mode: ready.monitoring_mode,
             drone_state: ready.drone_state,
+            capture_ring: ready.capture_ring,
             rt_cmd_tx: ready.rt_cmd_tx,
             worker_cmd_tx: ready.worker_cmd_tx,
             worker: ready.worker,
@@ -647,14 +810,9 @@ impl StudioAudioEngine {
         duration_secs: f32,
         prefer_last_phrase: bool,
     ) -> Result<VocalMirrorTake> {
-        let (tx, rx) = mpsc::channel();
-        self.send_rt(AudioRtCommand::ExtractTake {
-            duration_secs: duration_secs.clamp(1.0, 35.0),
-            prefer_last_phrase,
-            reply: tx,
-        });
-        rx.recv_timeout(std::time::Duration::from_millis(500))
-            .map_err(|_| AudioEngineError::InvalidState("Timed out extracting audio take".into()))
+        Ok(self
+            .capture_ring
+            .extract_take(duration_secs.clamp(1.0, 35.0), prefer_last_phrase))
     }
 
     /// Play a saved Voice Journal WAV snippet back through the audio engine.

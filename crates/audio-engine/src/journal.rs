@@ -139,7 +139,7 @@ impl OfflineJournalStore {
         });
         let json = serde_json::to_string_pretty(&metas)
             .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
-        fs::write(self.phrases_index_path(), json)?;
+        atomic_write(&self.phrases_index_path(), json.as_bytes())?;
         Ok(phrase)
     }
 
@@ -188,7 +188,7 @@ impl OfflineJournalStore {
         let path = self.safe_pack_path(&fname)?;
         let normalized = serde_json::to_string_pretty(&pack)
             .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
-        fs::write(path, normalized)?;
+        atomic_write(&path, normalized.as_bytes())?;
         Ok(pack)
     }
 
@@ -231,16 +231,23 @@ impl OfflineJournalStore {
             }
             let json = serde_json::to_string_pretty(&metas)
                 .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
-            fs::write(self.phrases_index_path(), json)?;
+            atomic_write(&self.phrases_index_path(), json.as_bytes())?;
         }
         Ok(())
     }
 
     fn read_phrase_index(&self) -> Vec<SavedMidiMeta> {
-        let Ok(raw) = fs::read_to_string(self.phrases_index_path()) else {
+        let path = self.phrases_index_path();
+        let Ok(raw) = fs::read_to_string(&path) else {
             return Vec::new();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        match serde_json::from_str(&raw) {
+            Ok(metas) => metas,
+            Err(_) => {
+                backup_corrupt_file(&path);
+                Vec::new()
+            }
+        }
     }
 
     pub fn load_vocal_profile(&self) -> Option<VocalProfile> {
@@ -251,7 +258,7 @@ impl OfflineJournalStore {
     pub fn save_vocal_profile(&self, profile: &VocalProfile) -> Result<()> {
         let json = serde_json::to_string_pretty(profile)
             .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
-        fs::write(self.profile_path(), json)?;
+        atomic_write(&self.profile_path(), json.as_bytes())?;
         Ok(())
     }
 
@@ -263,7 +270,7 @@ impl OfflineJournalStore {
     pub fn save_calibration(&self, cal: &CalibrationProfile) -> Result<()> {
         let json = serde_json::to_string_pretty(cal)
             .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
-        fs::write(self.calibration_path(), json)?;
+        atomic_write(&self.calibration_path(), json.as_bytes())?;
         Ok(())
     }
 
@@ -272,8 +279,14 @@ impl OfflineJournalStore {
         if !path.exists() {
             return Ok(Vec::new());
         }
-        let raw = fs::read_to_string(path)?;
-        let mut entries: Vec<JournalEntry> = serde_json::from_str(&raw).unwrap_or_default();
+        let raw = fs::read_to_string(&path)?;
+        let mut entries: Vec<JournalEntry> = match serde_json::from_str(&raw) {
+            Ok(list) => list,
+            Err(_) => {
+                backup_corrupt_file(&path);
+                Vec::new()
+            }
+        };
         entries.sort_by_key(|a| std::cmp::Reverse(a.timestamp_unix));
         Ok(entries)
     }
@@ -281,7 +294,7 @@ impl OfflineJournalStore {
     fn write_entries(&self, entries: &[JournalEntry]) -> Result<()> {
         let json = serde_json::to_string_pretty(entries)
             .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
-        fs::write(self.journal_path(), json)?;
+        atomic_write(&self.journal_path(), json.as_bytes())?;
         Ok(())
     }
 
@@ -305,7 +318,7 @@ impl OfflineJournalStore {
         if let Some(t) = take {
             if !t.vocal_mono.is_empty() {
                 let fname = format!("{}.wav", entry.id);
-                let wav_path = self.root_dir.join("takes").join(&fname);
+                let wav_path = self.safe_take_path(&fname)?;
                 t.export_wav(&wav_path, 1.0, 0.42)?;
                 entry.wav_filename = Some(fname);
                 entry.duration_secs = t.duration_secs();
@@ -408,4 +421,25 @@ fn entries_nonce() -> u32 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.subsec_micros())
         .unwrap_or(0)
+}
+
+/// Write `bytes` to `path` atomically via a sibling temporary file and rename.
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp_path = PathBuf::from(tmp);
+    fs::write(&tmp_path, bytes)?;
+    fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+/// Preserve a corrupt JSON file under `<path>.corrupt.<unix_secs>` instead of silently losing it.
+fn backup_corrupt_file(path: &Path) {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut bak = path.as_os_str().to_os_string();
+    bak.push(format!(".corrupt.{ts}"));
+    let _ = fs::rename(path, PathBuf::from(bak));
 }
