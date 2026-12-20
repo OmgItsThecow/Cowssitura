@@ -27,7 +27,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "deb", "appimage"],
+    "targets": ["nsis", "deb", "appimage", "dmg", "app"],
     "publisher": "Cowssitura",
     "copyright": "Copyright © 2026 Cowssitura Contributors",
     "category": "Music",
@@ -50,6 +50,9 @@
       "deb": {
         "depends": ["libasound2"]
       }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
     }
   }
 }
