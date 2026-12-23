@@ -143,6 +143,12 @@ git tag v1.1.1 && git push origin v1.1.1
 
 ---
 
+## Parte de Cow Music Suite
+
+Explora todas las aplicaciones y descargas directas en la [página principal de Cow Music Suite](https://omgitsthecow.github.io).
+
+---
+
 ## Licencia
 
 Distribuido bajo la [Licencia MIT](LICENSE).
