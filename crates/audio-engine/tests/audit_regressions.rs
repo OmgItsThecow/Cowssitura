@@ -84,8 +84,14 @@ fn dsp_worker_advances_lesson_with_rtt_compensation_and_handles_stalled_mic() {
         let _ = mic_tx.push(0.001);
     }
 
-    std::thread::sleep(Duration::from_millis(40));
-    let snap = handle.snapshot();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let snap = loop {
+        let s = handle.snapshot();
+        if s.latency_result.is_some() || std::time::Instant::now() >= deadline {
+            break s;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     let lat = snap
         .latency_result
         .expect("chirp payload must populate latency_result");
@@ -111,14 +117,25 @@ fn dsp_worker_advances_lesson_with_rtt_compensation_and_handles_stalled_mic() {
             start_sample: 0,
         })
         .unwrap();
-    std::thread::sleep(Duration::from_millis(15));
+    let deadline_start = std::time::Instant::now() + Duration::from_secs(2);
+    while handle.lesson_snapshot().stage == LessonStage::Idle
+        && std::time::Instant::now() < deadline_start
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     // Jump clock past sing_end + RTT + half-window
     clock.store(
         (total_beats as f64 * spb).ceil() as u64 + 4096,
         Ordering::Relaxed,
     );
-    std::thread::sleep(Duration::from_millis(25));
-    let ls = handle.lesson_snapshot();
+    let deadline_review = std::time::Instant::now() + Duration::from_secs(5);
+    let ls = loop {
+        let s = handle.lesson_snapshot();
+        if s.stage == LessonStage::Review || std::time::Instant::now() >= deadline_review {
+            break s;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     assert_eq!(
         ls.stage,
         LessonStage::Review,
