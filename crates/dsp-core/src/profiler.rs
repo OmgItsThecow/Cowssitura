@@ -191,9 +191,16 @@ pub fn estimate_passaggio(
         (VoiceArchetype::Soprano, 67.0, 72.0)
     };
 
-    // Keep passaggio markers inside a sensible band relative to measured range.
-    let clamped_low = p_low.clamp(low_midi + 4.0, high_midi - 1.0);
-    let clamped_high = p_high.clamp(clamped_low + 2.0, high_midi + 2.0);
+    // Keep passaggio markers inside a sensible band relative to measured range,
+    // guarding clamp bounds against narrow or non-finite ranges.
+    let low_min = if low_midi.is_finite() { low_midi } else { 40.0 };
+    let high_max = if high_midi.is_finite() { high_midi } else { 72.0 }.max(low_min + 1.0);
+    let band_lo = low_min + 4.0;
+    let band_hi = (high_max - 1.0).max(band_lo);
+    let clamped_low = p_low.clamp(band_lo, band_hi);
+    let hi_lo = clamped_low + 2.0;
+    let hi_hi = (high_max + 2.0).max(hi_lo);
+    let clamped_high = p_high.clamp(hi_lo, hi_hi);
     (archetype, clamped_low, clamped_high)
 }
 

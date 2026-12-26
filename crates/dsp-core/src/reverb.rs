@@ -119,6 +119,12 @@ impl ComfortReverb {
         const ALLPASS_TUNING_44100: [usize; 4] = [556, 441, 341, 225];
         const STEREO_SPREAD_44100: usize = 23;
 
+        let sample_rate = if sample_rate.is_finite() && sample_rate > 1.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
+        let params = sanitize_params(params);
         let scale = sample_rate / 44_100.0;
         let scaled = |n: usize| ((n as f32 * scale).round() as usize).max(1);
         let spread = scaled(STEREO_SPREAD_44100);
@@ -146,7 +152,7 @@ impl ComfortReverb {
     }
 
     pub fn set_params(&mut self, params: ComfortReverbParams) {
-        self.params = params;
+        self.params = sanitize_params(params);
     }
 
     pub fn clear(&mut self) {
@@ -170,6 +176,7 @@ impl ComfortReverb {
     /// Zero heap allocations; safe to call inside the real-time audio callback.
     #[inline]
     pub fn process_mono_to_stereo(&mut self, mono_in: f32) -> (f32, f32) {
+        let mono_in = if mono_in.is_finite() { mono_in } else { 0.0 };
         // High-pass filter input to remove low-end rumble from the reverb tank.
         let hp_out = self.hp_alpha * (self.hp_prev_out + mono_in - self.hp_prev_in);
         self.hp_prev_in = mono_in;
@@ -196,5 +203,21 @@ impl ComfortReverb {
         let wet2 = self.params.wet_gain * (0.5 - 0.5 * self.params.width);
 
         (out_l * wet1 + out_r * wet2, out_r * wet1 + out_l * wet2)
+    }
+}
+
+fn sanitize_params(p: ComfortReverbParams) -> ComfortReverbParams {
+    let finite_clamp = |v: f32, default: f32, lo: f32, hi: f32| {
+        if v.is_finite() {
+            v.clamp(lo, hi)
+        } else {
+            default
+        }
+    };
+    ComfortReverbParams {
+        room_size: finite_clamp(p.room_size, 0.45, 0.0, 1.0),
+        damping: finite_clamp(p.damping, 0.55, 0.0, 1.0),
+        width: finite_clamp(p.width, 0.85, 0.0, 1.0),
+        wet_gain: finite_clamp(p.wet_gain, 0.25, 0.0, 1.0),
     }
 }

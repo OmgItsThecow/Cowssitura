@@ -125,10 +125,21 @@ impl MpmDetector {
         self.recent_hz = [None, None];
     }
 
-    /// Analyze a window of exactly `config.window_size` mono samples.
+    /// Analyze a window of at least `config.window_size` mono samples.
     pub fn analyze(&mut self, samples: &[f32]) -> PitchFrame {
         let n = self.config.window_size;
-        debug_assert_eq!(samples.len(), n, "Input slice must match window_size");
+        if samples.len() < n {
+            self.push_history(None);
+            return PitchFrame {
+                frequency_hz: None,
+                midi: None,
+                clarity: 0.0,
+                rms: 0.0,
+                rms_dbfs: -120.0,
+                is_voiced: false,
+            };
+        }
+        let samples = &samples[..n];
 
         let rms = compute_rms(samples);
         let rms_dbfs = rms_to_dbfs(rms);
