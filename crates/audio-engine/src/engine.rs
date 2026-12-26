@@ -337,6 +337,8 @@ impl StudioAudioEngine {
                                         }
                                         AudioRtCommand::AllNotesOff => {
                                             synth.all_notes_off();
+                                            pending_phrase = None;
+                                            queued_mirror_replay = None;
                                             let mut dc = drone.config();
                                             if dc.enabled {
                                                 dc.enabled = false;
@@ -356,6 +358,8 @@ impl StudioAudioEngine {
                                             if cfg.enabled {
                                                 synth.all_notes_off();
                                                 mirror_player.stop();
+                                                pending_phrase = None;
+                                                queued_mirror_replay = None;
                                             }
                                             drone.set_config(cfg);
                                         }
@@ -876,24 +880,25 @@ fn choose_buffer_size(
 }
 
 fn choose_sample_rate(out_dev: &cpal::Device, in_dev: &cpal::Device, fallback: u32) -> u32 {
-    let supports_48k = |dev: &cpal::Device, is_in: bool| -> bool {
+    let supports_rate = |dev: &cpal::Device, is_in: bool, rate: u32| -> bool {
         if is_in {
             dev.supported_input_configs()
                 .map(|mut cfgs| {
-                    cfgs.any(|c| c.min_sample_rate().0 <= 48_000 && c.max_sample_rate().0 >= 48_000)
+                    cfgs.any(|c| c.min_sample_rate().0 <= rate && c.max_sample_rate().0 >= rate)
                 })
                 .unwrap_or(false)
         } else {
             dev.supported_output_configs()
                 .map(|mut cfgs| {
-                    cfgs.any(|c| c.min_sample_rate().0 <= 48_000 && c.max_sample_rate().0 >= 48_000)
+                    cfgs.any(|c| c.min_sample_rate().0 <= rate && c.max_sample_rate().0 >= rate)
                 })
                 .unwrap_or(false)
         }
     };
-    if supports_48k(out_dev, false) && supports_48k(in_dev, true) {
-        48_000
-    } else {
-        fallback
+    for &rate in &[48_000_u32, 44_100, fallback, 96_000, 32_000] {
+        if supports_rate(out_dev, false, rate) && supports_rate(in_dev, true, rate) {
+            return rate;
+        }
     }
+    fallback
 }

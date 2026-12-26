@@ -132,7 +132,12 @@ impl AccompanimentSynth {
     }
 
     pub fn set_transpose(&mut self, semitones: i8) {
-        self.transpose_semitones = semitones.clamp(-24, 24);
+        let next = semitones.clamp(-24, 24);
+        if self.transpose_semitones != next {
+            // Release any sounding notes so they cannot get stuck on the old transposed key.
+            self.synth.note_off_all(false);
+            self.transpose_semitones = next;
+        }
     }
 
     pub fn transpose(&self) -> i8 {
