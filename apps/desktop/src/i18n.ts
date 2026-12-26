@@ -2,8 +2,24 @@ export type Lang = "en" | "es";
 
 export const LANG_STORAGE_KEY = "cowssitura_lang";
 
+export function safeStorageGet(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function safeStorageSet(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Ignore restricted WebView storage errors
+  }
+}
+
 export function detectInitialLang(): Lang {
-  const saved = localStorage.getItem(LANG_STORAGE_KEY);
+  const saved = safeStorageGet(LANG_STORAGE_KEY);
   if (saved === "en" || saved === "es") return saved;
   return navigator.language.toLowerCase().startsWith("es") ? "es" : "en";
 }
@@ -332,11 +348,14 @@ export const STRINGS: Record<Lang, Record<string, string>> = {
     "insp.dir.sharp": "sharp",
     "insp.dir.flat": "flat",
     "insp.dir.centered": "centered",
-    "insp.lpcTitle": "LPC VOWEL PAD (< 350 HZ ONLY)",
     "insp.lpcWait": "Sing a sustained vowel (< 350 Hz)",
     "insp.tabLpc": "Vowel Pad",
     "insp.tabSpec": "Spectrogram",
     "insp.specStatus": "0–5 kHz Harmonic Spectrum",
+    "s1.defaultSuffix": " (Default)",
+    "prof.waiting": "Waiting for voice...",
+    "status.ready": "Ready — connect your microphone and headphones to begin.",
+    "drone.off": "OFF",
     "drone.title": "Drone / Tanpura",
     "drone.start": "▶ Start Drone",
     "drone.stop": "■ Stop Drone",
@@ -346,11 +365,20 @@ export const STRINGS: Record<Lang, Record<string, string>> = {
     "drone.vol": "Drone Level",
     "drone.canvasTitle": "Free Interval & Drone Practice",
     "drone.canvasTip": "Sing intervals freely over the sustained drone to lock intonation by ear.",
+    "drone.iv.root": "1 Root",
+    "drone.iv.maj3": "3 Maj",
+    "drone.iv.fourth": "4th",
+    "drone.iv.fifth": "5th",
+    "drone.iv.oct": "8 Oct",
     "pack.header": "EXERCISES & PACKS",
     "pack.import": "+ Pack",
     "pack.template": "Template",
+    "pack.templateSaved": "Saved pack template to: {path}",
     "pack.delete": "Remove Exercise Pack",
     "pack.loaded": "Loaded pack \"{name}\" ({n} exercises).",
+    "lp.barsCount": "{n} bars",
+    "lp.beatsCount": "{n} beats",
+    "jn.offlinePrefix": "OFFLINE",
     "insp.timingTitle": "VOWEL ON-THE-BEAT TIMING",
     "insp.timingIdle": "Sing a phrase to measure onset timing",
     "insp.timingMean": "Avg: {val} ms ({dir}) · {n} notes",
@@ -604,11 +632,14 @@ export const STRINGS: Record<Lang, Record<string, string>> = {
     "insp.dir.sharp": "alta",
     "insp.dir.flat": "baja",
     "insp.dir.centered": "centrada",
-    "insp.lpcTitle": "MAPA VOCÁLICO LPC (< 350 HZ)",
     "insp.lpcWait": "Canta una vocal sostenida (< 350 Hz)",
     "insp.tabLpc": "Mapa LPC",
     "insp.tabSpec": "Espectrograma",
     "insp.specStatus": "Espectro Armónico 0–5 kHz",
+    "s1.defaultSuffix": " (Predeterminado)",
+    "prof.waiting": "Esperando tu voz...",
+    "status.ready": "Listo — conecta tu micrófono y audífonos para comenzar.",
+    "drone.off": "APAGADO",
     "drone.title": "Bordón / Tanpura",
     "drone.start": "▶ Activar Bordón",
     "drone.stop": "■ Detener Bordón",
@@ -618,11 +649,20 @@ export const STRINGS: Record<Lang, Record<string, string>> = {
     "drone.vol": "Nivel del Bordón",
     "drone.canvasTitle": "Práctica Libre de Intervalos (Bordón)",
     "drone.canvasTip": "Canta intervalos libremente sobre el bordón continuo para afinar de oído.",
+    "drone.iv.root": "1 Tónica",
+    "drone.iv.maj3": "3 Mayor",
+    "drone.iv.fourth": "4ª",
+    "drone.iv.fifth": "5ª",
+    "drone.iv.oct": "8ª Oct",
     "pack.header": "EJERCICIOS Y PACKS",
     "pack.import": "+ Pack",
     "pack.template": "Plantilla",
+    "pack.templateSaved": "Plantilla guardada en: {path}",
     "pack.delete": "Eliminar Pack de Ejercicios",
     "pack.loaded": "Pack \"{name}\" cargado ({n} ejercicios).",
+    "lp.barsCount": "{n} compases",
+    "lp.beatsCount": "{n} tiempos",
+    "jn.offlinePrefix": "SIN CONEXIÓN",
     "insp.timingTitle": "PRECISIÓN RÍTMICA DE VOCAL",
     "insp.timingIdle": "Canta una frase para medir ataques",
     "insp.timingMean": "Prom: {val} ms ({dir}) · {n} notas",
