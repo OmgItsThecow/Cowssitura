@@ -59,6 +59,7 @@ $loader = Join-Path $releaseDir 'WebView2Loader.dll'
 if (-not (Test-Path $loader)) {
     $loader = Get-ChildItem (Join-Path $releaseDir 'build') -Recurse -Filter 'WebView2Loader.dll' -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -match '\\x64\\' } |
+        Sort-Object LastWriteTime -Descending |
         Select-Object -First 1 -ExpandProperty FullName
 }
 
@@ -84,7 +85,7 @@ Requirements
 
 Your data
 - Vocal profile, calibration, and Voice Journal takes are stored locally in
-  %APPDATA%\Cowssitura. Nothing is sent to the internet.
+  %APPDATA%\studio.cowssitura.desktop. Nothing is sent to the internet.
 
 Keep WebView2Loader.dll next to Cowssitura.exe if it is present.
 "@ | Set-Content -Path (Join-Path $stage 'README.txt') -Encoding UTF8
