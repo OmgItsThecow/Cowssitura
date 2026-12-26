@@ -1,7 +1,7 @@
 //! Lock-free DSP worker thread consuming mic samples via `rtrb` SPSC ring buffer
 //! and publishing 60–120 fps studio telemetry snapshots.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -23,6 +23,22 @@ use dsp_core::vibrato::{VibratoConfig, VibratoTracker};
 use dsp_core::{midi_to_note_name, MPM_HOP_SIZE, MPM_WINDOW_SIZE};
 use rtrb::Consumer;
 use serde::{Deserialize, Serialize};
+
+use crate::error::{AudioEngineError, Result};
+use crate::mirror::VocalMirrorTake;
+
+/// Heap-allocated values transferred off the RT audio callback for non-RT reclamation.
+pub enum ReclaimItem {
+    Chirp(Vec<f32>),
+    Exercise(ExerciseSpec),
+    Take(VocalMirrorTake),
+}
+
+/// Synchronized chirp + mic capture recorded directly in the output callback at `chirp_pos == 0`.
+pub struct ChirpCapturePayload {
+    pub chirp: Vec<f32>,
+    pub recorded: Vec<f32>,
+}
 
 /// Active stage of the 4-Step Studio Lesson Loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,21 +288,43 @@ struct ActiveLessonTracker {
     breath_beats: u32,
     start_sample: u64,
     trace: Vec<PhrasePoint>,
+    yelling_reflex_seen: bool,
     finalized: bool,
     review_published: bool,
     feedback: Option<PhraseFeedback>,
 }
 
+/// Parameters for spawning the background DSP worker thread.
+pub struct DspWorkerParams {
+    pub sample_rate: f32,
+    pub initial_noise_gate_dbfs: f32,
+    pub mic_rx: Consumer<f32>,
+    pub cmd_rx: Consumer<WorkerCommand>,
+    pub reclaim_rx: Option<Consumer<ReclaimItem>>,
+    pub chirp_result_rx: Option<Consumer<ChirpCapturePayload>>,
+    pub sample_clock: Arc<AtomicU64>,
+    pub calibrated_rtt_samples: Arc<AtomicUsize>,
+    pub monitoring_mode_state: Arc<RwLock<MonitoringMode>>,
+    pub stream_error: Arc<RwLock<Option<String>>>,
+    pub drone_state: Arc<RwLock<(bool, i32)>>,
+}
+
 /// Spawn the background DSP worker thread reading from `mic_rx` (SPSC from RT callback).
-pub fn spawn_dsp_worker(
-    sample_rate: f32,
-    mut mic_rx: Consumer<f32>,
-    mut cmd_rx: Consumer<WorkerCommand>,
-    sample_clock: Arc<AtomicU64>,
-    monitoring_mode_state: Arc<RwLock<MonitoringMode>>,
-    stream_error: Arc<RwLock<Option<String>>>,
-    drone_state: Arc<RwLock<(bool, i32)>>,
-) -> DspWorkerHandle {
+pub fn spawn_dsp_worker(params: DspWorkerParams) -> Result<DspWorkerHandle> {
+    let DspWorkerParams {
+        sample_rate,
+        initial_noise_gate_dbfs,
+        mut mic_rx,
+        mut cmd_rx,
+        mut reclaim_rx,
+        mut chirp_result_rx,
+        sample_clock,
+        calibrated_rtt_samples,
+        monitoring_mode_state,
+        stream_error,
+        drone_state,
+    } = params;
+
     let telemetry = Arc::new(RwLock::new(TelemetrySnapshot::default()));
     let lesson_state = Arc::new(RwLock::new(LessonStateSnapshot::default()));
     let inspector_state = Arc::new(RwLock::new(InspectorSnapshot::default()));
@@ -302,8 +340,22 @@ pub fn spawn_dsp_worker(
     let join = thread::Builder::new()
         .name("cowssitura-dsp-worker".into())
         .spawn(move || {
+            // Scale MPM analysis window at 88.2/96 kHz so bass fundamentals (>= 65 Hz) keep >= 2 cycles.
+            let mpm_window_size = if sample_rate >= 80_000.0 {
+                MPM_WINDOW_SIZE * 2
+            } else {
+                MPM_WINDOW_SIZE
+            };
+            let half_window_samples = (mpm_window_size / 2) as u64;
+
             let mut mpm = MpmDetector::new(MpmConfig {
                 sample_rate,
+                window_size: mpm_window_size,
+                noise_gate_dbfs: if initial_noise_gate_dbfs.is_finite() {
+                    initial_noise_gate_dbfs.clamp(-120.0, 0.0)
+                } else {
+                    -52.0
+                },
                 ..Default::default()
             });
             let mut vibrato = VibratoTracker::new(VibratoConfig {
@@ -328,12 +380,34 @@ pub fn spawn_dsp_worker(
             let mut bleed_baseline_saved: Vec<f32> = Vec::new();
             let mut last_scoop_cents: Option<f32> = None;
 
-            let mut window = vec![0.0_f32; MPM_WINDOW_SIZE];
+            let mut window = vec![0.0_f32; mpm_window_size];
             let mut hop_buf = [0.0_f32; MPM_HOP_SIZE];
             let mut hop_accum = 0usize;
             let mut total_processed: u64 = 0;
 
             while r_clone.load(Ordering::Relaxed) {
+                // Reclaim any heap objects handed off by the RT audio callback.
+                if let Some(ref mut rx) = reclaim_rx {
+                    while let Ok(item) = rx.pop() {
+                        drop(item);
+                    }
+                }
+
+                // Process any hardware-synchronized chirp captures from the RT output callback.
+                if let Some(ref mut rx) = chirp_result_rx {
+                    while let Ok(payload) = rx.pop() {
+                        let res = estimate_round_trip_latency(
+                            &payload.chirp,
+                            &payload.recorded,
+                            sample_rate,
+                            250.0,
+                        );
+                        if let Ok(mut snap) = t_clone.write() {
+                            snap.latency_result = Some(res);
+                        }
+                    }
+                }
+
                 // Drain control commands
                 while let Ok(cmd) = cmd_rx.pop() {
                     match cmd {
@@ -353,17 +427,20 @@ pub fn spawn_dsp_worker(
                             };
                         }
                         WorkerCommand::StartBleedBaseline { target_samples } => {
+                            bleed_baseline_saved.clear();
                             capture = CaptureTask::BleedBaseline {
                                 samples: Vec::with_capacity(target_samples),
                                 target: target_samples,
                             };
                         }
                         WorkerCommand::StartBleedPlaybackCapture { target_samples } => {
-                            capture = CaptureTask::BleedPlayback {
-                                baseline: bleed_baseline_saved.clone(),
-                                samples: Vec::with_capacity(target_samples),
-                                target: target_samples,
-                            };
+                            if !bleed_baseline_saved.is_empty() {
+                                capture = CaptureTask::BleedPlayback {
+                                    baseline: bleed_baseline_saved.clone(),
+                                    samples: Vec::with_capacity(target_samples),
+                                    target: target_samples,
+                                };
+                            }
                         }
                         WorkerCommand::StartLatencyCapture {
                             chirp,
@@ -422,6 +499,7 @@ pub fn spawn_dsp_worker(
                                 breath_beats,
                                 start_sample,
                                 trace: Vec::with_capacity(1024),
+                                yelling_reflex_seen: false,
                                 finalized: false,
                                 review_published: false,
                                 feedback: None,
@@ -517,15 +595,24 @@ pub fn spawn_dsp_worker(
                     if hop_accum >= MPM_HOP_SIZE {
                         hop_accum = 0;
                         window.copy_within(MPM_HOP_SIZE.., 0);
-                        window[MPM_WINDOW_SIZE - MPM_HOP_SIZE..].copy_from_slice(&hop_buf);
+                        let tail_start = mpm_window_size - MPM_HOP_SIZE;
+                        window[tail_start..].copy_from_slice(&hop_buf);
                         let pf = mpm.analyze(&window);
                         let vs = vibrato.push(pf.midi);
+
+                        // Compensate for multi-hop drain backlog, calibrated RTT, and analysis half-window.
+                        let raw_clock = sample_clock.load(Ordering::Relaxed);
+                        let queued_behind = mic_rx.slots() as u64;
+                        let rtt_samples = calibrated_rtt_samples.load(Ordering::Relaxed) as u64;
+                        let hop_clock = raw_clock.saturating_sub(queued_behind);
+                        let compensated_clock = hop_clock
+                            .saturating_sub(rtt_samples)
+                            .saturating_sub(half_window_samples);
 
                         let expected_beat_sample = active_lesson
                             .as_ref()
                             .filter(|l| !l.finalized)
                             .and_then(|lesson| {
-                                let now_sample = sample_clock.load(Ordering::Relaxed);
                                 let spb =
                                     (sample_rate as f64 * 60.0) / lesson.bpm.max(30.0) as f64;
                                 let sing_start_sample = lesson.start_sample
@@ -534,7 +621,8 @@ pub fn spawn_dsp_worker(
                                         * spb)
                                         .round() as u64;
                                 let sing_beat =
-                                    (now_sample as i64 - sing_start_sample as i64) as f64 / spb;
+                                    (compensated_clock as i64 - sing_start_sample as i64) as f64
+                                        / spb;
                                 if !(-0.5..=lesson.exercise.sing_beats as f64 + 0.5)
                                     .contains(&sing_beat)
                                 {
@@ -550,7 +638,7 @@ pub fn spawn_dsp_worker(
                                 }
                                 let target_clock = sing_start_sample
                                     + (nearest_seg.start_beat as f64 * spb).round() as u64;
-                                let delta = target_clock as i64 - now_sample as i64;
+                                let delta = target_clock as i64 - compensated_clock as i64;
                                 Some((total_processed as i64 + delta).max(0) as u64)
                             });
 
@@ -560,7 +648,27 @@ pub fn spawn_dsp_worker(
                             pf.midi,
                             expected_beat_sample,
                         );
-                        let cm = coupler.push(pf.midi, pf.rms_dbfs);
+
+                        // Only feed PitchVolumeCoupler during free singing or active LessonStage::Sing.
+                        let in_sing_or_free = match active_lesson.as_ref() {
+                            None => true,
+                            Some(lesson) => {
+                                let elapsed_samples =
+                                    compensated_clock.saturating_sub(lesson.start_sample);
+                                let spb =
+                                    (sample_rate as f64 * 60.0) / lesson.bpm.max(30.0) as f64;
+                                let eb = (elapsed_samples as f64 / spb) as f32;
+                                let sing_start =
+                                    lesson.exercise.context_beats + lesson.breath_beats as f32;
+                                let sing_end = sing_start + lesson.exercise.sing_beats;
+                                eb >= sing_start && eb <= sing_end
+                            }
+                        };
+                        let cm = if in_sing_or_free {
+                            coupler.push(pf.midi, pf.rms_dbfs)
+                        } else {
+                            coupler.metrics()
+                        };
 
                         if let Some(ev) = os.onset_event {
                             if let Some(err_ms) = ev.timing_error_ms {
@@ -612,7 +720,7 @@ pub fn spawn_dsp_worker(
                             .unwrap_or(MonitoringMode::ComfortReverbOnly);
 
                         if let Ok(mut snap) = t_clone.write() {
-                            snap.sample_clock = sample_clock.load(Ordering::Relaxed);
+                            snap.sample_clock = raw_clock;
                             snap.frequency_hz = pf.frequency_hz;
                             snap.raw_midi = pf.midi;
                             snap.center_midi = vs.center_midi;
@@ -642,38 +750,49 @@ pub fn spawn_dsp_worker(
 
                         // Advance active 4-Step Studio Lesson timeline & record phrase trace
                         if let Some(ref mut lesson) = active_lesson {
-                            let now_sample = sample_clock.load(Ordering::Relaxed);
-                            let elapsed_samples = now_sample.saturating_sub(lesson.start_sample);
                             let spb = (sample_rate as f64 * 60.0) / lesson.bpm.max(30.0) as f64;
-                            let elapsed_beats = (elapsed_samples as f64 / spb) as f32;
-
                             let ctx_b = lesson.exercise.context_beats;
                             let sing_start = ctx_b + lesson.breath_beats as f32;
                             let sing_end = sing_start + lesson.exercise.sing_beats;
-                            let sing_beat = elapsed_beats - sing_start;
+
+                            // Use live output clock for pre-sing cues and RTT+window compensated clock for singing/review.
+                            let live_elapsed_beats =
+                                (hop_clock.saturating_sub(lesson.start_sample) as f64 / spb) as f32;
+                            let comp_elapsed_beats = (compensated_clock
+                                .saturating_sub(lesson.start_sample)
+                                as f64
+                                / spb) as f32;
+                            let sing_beat = comp_elapsed_beats - sing_start;
 
                             let mut new_point: Option<PhrasePoint> = None;
-                            let (stage, breath_beat_num) = if elapsed_beats < ctx_b {
-                                (LessonStage::Contextualize, 0)
-                            } else if elapsed_beats < sing_start {
-                                let b = ((elapsed_beats - ctx_b).floor() as u32 + 1)
+                            let (stage, elapsed_beats, breath_beat_num) = if live_elapsed_beats
+                                < ctx_b
+                            {
+                                (LessonStage::Contextualize, live_elapsed_beats, 0)
+                            } else if live_elapsed_beats < sing_start {
+                                let b = ((live_elapsed_beats - ctx_b).floor() as u32 + 1)
                                     .min(lesson.breath_beats.max(1));
-                                (LessonStage::AudiateBreathe, b)
-                            } else if elapsed_beats <= sing_end {
-                                let pt = PhrasePoint {
-                                    beat: sing_beat.clamp(0.0, lesson.exercise.sing_beats),
-                                    raw_midi: pf.midi,
-                                    center_midi: vs.center_midi,
-                                    clarity: pf.clarity,
-                                    rms_dbfs: pf.rms_dbfs,
-                                    in_grace_window: os.in_grace_window,
-                                    is_vibrato_active: vs.is_vibrato_active,
-                                    vibrato_rate_hz: vs.rate_hz,
-                                    vibrato_extent_cents: vs.extent_cents,
-                                };
-                                lesson.trace.push(pt);
-                                new_point = Some(pt);
-                                (LessonStage::Sing, 0)
+                                (LessonStage::AudiateBreathe, live_elapsed_beats, b)
+                            } else if comp_elapsed_beats <= sing_end {
+                                if cm.yelling_reflex_flagged {
+                                    lesson.yelling_reflex_seen = true;
+                                }
+                                if sing_beat >= 0.0 {
+                                    let pt = PhrasePoint {
+                                        beat: sing_beat.clamp(0.0, lesson.exercise.sing_beats),
+                                        raw_midi: pf.midi,
+                                        center_midi: vs.center_midi,
+                                        clarity: pf.clarity,
+                                        rms_dbfs: pf.rms_dbfs,
+                                        in_grace_window: os.in_grace_window,
+                                        is_vibrato_active: vs.is_vibrato_active,
+                                        vibrato_rate_hz: vs.rate_hz,
+                                        vibrato_extent_cents: vs.extent_cents,
+                                    };
+                                    lesson.trace.push(pt);
+                                    new_point = Some(pt);
+                                }
+                                (LessonStage::Sing, comp_elapsed_beats.max(sing_start), 0)
                             } else {
                                 if !lesson.finalized {
                                     lesson.finalized = true;
@@ -681,11 +800,11 @@ pub fn spawn_dsp_worker(
                                         &lesson.exercise,
                                         lesson.root_midi,
                                         &lesson.trace,
-                                        cm.yelling_reflex_flagged,
+                                        lesson.yelling_reflex_seen || cm.yelling_reflex_flagged,
                                         last_scoop_cents,
                                     ));
                                 }
-                                (LessonStage::Review, 0)
+                                (LessonStage::Review, comp_elapsed_beats, 0)
                             };
 
                             if stage != LessonStage::Review || !lesson.review_published {
@@ -705,7 +824,11 @@ pub fn spawn_dsp_worker(
                             }
 
                             // Feed Inspector cent histogram on post-grace voiced frames inside Sing
-                            if stage == LessonStage::Sing && pf.is_voiced && !os.in_grace_window {
+                            if stage == LessonStage::Sing
+                                && sing_beat >= 0.0
+                                && pf.is_voiced
+                                && !os.in_grace_window
+                            {
                                 if let (Some(center), Some(target)) = (
                                     vs.center_midi.or(pf.midi),
                                     lesson.exercise.target_midi_at_beat(lesson.root_midi, sing_beat),
@@ -724,6 +847,7 @@ pub fn spawn_dsp_worker(
                         if inspector_enabled {
                             lpc_frame_skip = (lpc_frame_skip + 1) % 3;
                             if lpc_frame_skip == 0 {
+                                let spec_window = &window[mpm_window_size - MPM_WINDOW_SIZE..];
                                 let (lpc_active, lpc_status, f1_hz, f2_hz, nearest_vowel) =
                                     if let Some(f0) = pf.frequency_hz {
                                         if f0 >= LPC_MAX_F0_HZ {
@@ -735,7 +859,7 @@ pub fn spawn_dsp_worker(
                                                 None,
                                             )
                                         } else if let Some(est) =
-                                            estimate_lpc_formants(&window, sample_rate, f0)
+                                            estimate_lpc_formants(spec_window, sample_rate, f0)
                                         {
                                             (
                                                 true,
@@ -763,7 +887,7 @@ pub fn spawn_dsp_worker(
                                         )
                                     };
 
-                                let spec_slice = spectrogram.analyze(&window, sample_rate);
+                                let spec_slice = spectrogram.analyze(spec_window, sample_rate);
                                 if let Ok(mut ins) = i_clone.write() {
                                     ins.lpc_active = lpc_active;
                                     ins.lpc_status = lpc_status;
@@ -789,14 +913,68 @@ pub fn spawn_dsp_worker(
                     }
                 }
 
+                // Keep active lesson stages advancing on sample_clock even if mic_rx stalls.
                 if !drained_any {
+                    if let Some(ref mut lesson) = active_lesson {
+                        if !lesson.review_published {
+                            let raw_clock = sample_clock.load(Ordering::Relaxed);
+                            let rtt_samples =
+                                calibrated_rtt_samples.load(Ordering::Relaxed) as u64;
+                            let comp_clock = raw_clock
+                                .saturating_sub(rtt_samples)
+                                .saturating_sub(half_window_samples);
+                            let spb = (sample_rate as f64 * 60.0) / lesson.bpm.max(30.0) as f64;
+                            let ctx_b = lesson.exercise.context_beats;
+                            let sing_start = ctx_b + lesson.breath_beats as f32;
+                            let sing_end = sing_start + lesson.exercise.sing_beats;
+                            let live_elapsed =
+                                (raw_clock.saturating_sub(lesson.start_sample) as f64 / spb) as f32;
+                            let comp_elapsed =
+                                (comp_clock.saturating_sub(lesson.start_sample) as f64 / spb)
+                                    as f32;
+                            let sing_beat = comp_elapsed - sing_start;
+
+                            let (stage, elapsed_beats, breath_beat_num) = if live_elapsed < ctx_b {
+                                (LessonStage::Contextualize, live_elapsed, 0)
+                            } else if live_elapsed < sing_start {
+                                let b = ((live_elapsed - ctx_b).floor() as u32 + 1)
+                                    .min(lesson.breath_beats.max(1));
+                                (LessonStage::AudiateBreathe, live_elapsed, b)
+                            } else if comp_elapsed <= sing_end {
+                                (LessonStage::Sing, comp_elapsed.max(sing_start), 0)
+                            } else {
+                                if !lesson.finalized {
+                                    lesson.finalized = true;
+                                    lesson.feedback = Some(evaluate_phrase(
+                                        &lesson.exercise,
+                                        lesson.root_midi,
+                                        &lesson.trace,
+                                        lesson.yelling_reflex_seen,
+                                        last_scoop_cents,
+                                    ));
+                                }
+                                (LessonStage::Review, comp_elapsed, 0)
+                            };
+
+                            if let Ok(mut ls) = l_clone.write() {
+                                ls.stage = stage;
+                                ls.elapsed_beats = elapsed_beats;
+                                ls.sing_beat = sing_beat;
+                                ls.breath_beat_num = breath_beat_num;
+                                if stage == LessonStage::Review {
+                                    ls.feedback = lesson.feedback.clone();
+                                    lesson.review_published = true;
+                                }
+                            }
+                        }
+                    }
                     thread::sleep(Duration::from_millis(2));
                 }
             }
         })
-        .expect("Failed to spawn DSP worker thread");
+        .map_err(|e| AudioEngineError::Stream(format!("Failed to spawn DSP worker thread: {e}")))?;
 
-    DspWorkerHandle {
+    Ok(DspWorkerHandle {
         telemetry,
         lesson_state,
         inspector_state,
@@ -804,5 +982,5 @@ pub fn spawn_dsp_worker(
         drone_state,
         running,
         join: Some(join),
-    }
+    })
 }

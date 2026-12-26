@@ -114,8 +114,9 @@ pub fn configure_ios_audio_session() {
         use std::ffi::{c_char, c_void};
 
         #[link(name = "objc", kind = "dylib")]
+        #[link(name = "Foundation", kind = "framework")]
         #[link(name = "AVFoundation", kind = "framework")]
-        extern "C" {
+        extern "C-unwind" {
             fn objc_getClass(name: *const c_char) -> *mut c_void;
             fn sel_registerName(name: *const c_char) -> *mut c_void;
             fn objc_msgSend();
@@ -123,9 +124,10 @@ pub fn configure_ios_audio_session() {
             fn objc_autoreleasePoolPop(pool: *mut c_void);
         }
 
-        type MsgId = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
-        type MsgStr = unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char) -> *mut c_void;
-        type MsgCat = unsafe extern "C" fn(
+        type MsgId = unsafe extern "C-unwind" fn(*mut c_void, *mut c_void) -> *mut c_void;
+        type MsgStr =
+            unsafe extern "C-unwind" fn(*mut c_void, *mut c_void, *const c_char) -> *mut c_void;
+        type MsgCat = unsafe extern "C-unwind" fn(
             *mut c_void,
             *mut c_void,
             *mut c_void,
@@ -134,9 +136,10 @@ pub fn configure_ios_audio_session() {
             *mut *mut c_void,
         ) -> c_char;
         type MsgF64 =
-            unsafe extern "C" fn(*mut c_void, *mut c_void, f64, *mut *mut c_void) -> c_char;
+            unsafe extern "C-unwind" fn(*mut c_void, *mut c_void, f64, *mut *mut c_void) -> c_char;
         type MsgBool =
-            unsafe extern "C" fn(*mut c_void, *mut c_void, c_char, *mut *mut c_void) -> c_char;
+            unsafe extern "C-unwind" fn(*mut c_void, *mut c_void, c_char, *mut *mut c_void)
+                -> c_char;
 
         let pool = objc_autoreleasePoolPush();
         let send_id: MsgId = std::mem::transmute(objc_msgSend as *const ());
@@ -185,15 +188,20 @@ pub fn configure_ios_audio_session() {
             sel_utf8,
             b"AVAudioSessionModeMeasurement\0".as_ptr().cast(),
         );
+        if category.is_null() || mode.is_null() {
+            objc_autoreleasePoolPop(pool);
+            return;
+        }
 
         let mut err: *mut c_void = std::ptr::null_mut();
-        // Options: AllowBluetooth (0x4) | DefaultToSpeaker (0x8) | AllowBluetoothA2DP (0x20)
+        // Options: AllowBluetooth (0x4) | DefaultToSpeaker (0x8).
+        // Deliberately omit AllowBluetoothA2DP (0x20) to avoid 150–300 ms A2DP output latency.
         if send_cat(
             session,
             sel_registerName(b"setCategory:mode:options:error:\0".as_ptr().cast()),
             category,
             mode,
-            0x04 | 0x08 | 0x20,
+            0x04 | 0x08,
             &mut err,
         ) == 0
         {

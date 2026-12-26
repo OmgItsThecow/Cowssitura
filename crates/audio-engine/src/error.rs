@@ -10,6 +10,10 @@ pub enum AudioEngineError {
     SoundFont(String),
     #[error("Audio engine is in an invalid state: {0}")]
     InvalidState(String),
+    #[error("Serialization error: {0}")]
+    Serialization(String),
+    #[error("WAV audio error: {0}")]
+    Wav(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }

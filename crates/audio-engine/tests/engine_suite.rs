@@ -62,7 +62,7 @@ fn bundled_sf2_loads_and_renders_accurate_transposable_piano_pitch() {
 fn vocal_mirror_aligns_recorded_voice_to_reference_by_calibrated_rtt() {
     let sr = 48_000u32;
     let rtt_samples = 1_200usize; // 25 ms round-trip latency
-    let mut rec = VocalMirrorRecorder::new(sr, 5.0);
+    let rec = VocalMirrorRecorder::new(sr, 5.0);
 
     // Push 2 seconds of audio where a reference impulse at index `t = 24000`
     // appears in the mic at `t = 24000 + rtt_samples`
@@ -175,7 +175,7 @@ fn vocal_mirror_zero_alloc_ring_replay_stays_aligned_after_review_silence() {
 
     let sr = 48_000u32;
     let rtt_samples = 1_200usize;
-    let mut rec = VocalMirrorRecorder::new(sr, 10.0);
+    let rec = VocalMirrorRecorder::new(sr, 10.0);
 
     // Push 1.5 s phrase with an impulse at t = 24_000 (mic arrives at 24_000 + rtt)
     let phrase_len = (sr as f32 * 1.5) as usize;

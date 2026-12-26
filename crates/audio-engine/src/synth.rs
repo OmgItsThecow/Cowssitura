@@ -19,6 +19,8 @@ use crate::error::{AudioEngineError, Result};
 pub const CH_PIANO: i32 = 0;
 pub const CH_METRONOME: i32 = 1;
 pub const CH_PAD: i32 = 2;
+/// Dedicated guide/call melody channel so melody `NoteOff`s never cut off sustained chords on `CH_PIANO`.
+pub const CH_GUIDE: i32 = 3;
 
 /// Default General MIDI program numbers matched by `cowssitura_studio_piano.sf2`.
 pub const PROG_STUDIO_PIANO: i32 = 0;
@@ -114,6 +116,7 @@ impl AccompanimentSynth {
         synth.process_midi_message(CH_PIANO, 0xC0, PROG_STUDIO_PIANO, 0);
         synth.process_midi_message(CH_METRONOME, 0xC0, PROG_WOODBLOCK, 0);
         synth.process_midi_message(CH_PAD, 0xC0, PROG_WARM_PAD, 0);
+        synth.process_midi_message(CH_GUIDE, 0xC0, PROG_STUDIO_PIANO, 0);
 
         let cap = max_block_frames.max(256);
         Ok(Self {
@@ -121,21 +124,26 @@ impl AccompanimentSynth {
             sample_rate,
             transpose_semitones: 0,
             master_gain: 0.75,
-            queue: Vec::with_capacity(512),
+            queue: Vec::with_capacity(4096),
             scratch_l: vec![0.0; cap],
             scratch_r: vec![0.0; cap],
         })
     }
 
     pub fn set_master_gain(&mut self, gain: f32) {
-        self.master_gain = gain.clamp(0.0, 1.5);
+        if gain.is_finite() {
+            self.master_gain = gain.clamp(0.0, 1.5);
+        }
     }
 
     pub fn set_transpose(&mut self, semitones: i8) {
         let next = semitones.clamp(-24, 24);
         if self.transpose_semitones != next {
-            // Release any sounding notes so they cannot get stuck on the old transposed key.
+            // Release any sounding notes and drop orphaned NoteOffs from the old key
+            // so they cannot stick or prematurely silence newly triggered transposed notes.
             self.synth.note_off_all(false);
+            self.queue
+                .retain(|e| !matches!(e.kind, MidiEventKind::NoteOff { .. }));
             self.transpose_semitones = next;
         }
     }
@@ -162,13 +170,33 @@ impl AccompanimentSynth {
     /// Schedule an event at an exact output sample timestamp.
     pub fn schedule(&mut self, event: ScheduledMidiEvent) {
         if self.queue.len() >= self.queue.capacity() {
-            // Avoid reallocating in RT context; drop oldest only if saturated.
-            self.queue.remove(0);
+            // Avoid reallocating in RT context; never drop NoteOffs so notes cannot hang.
+            if matches!(event.kind, MidiEventKind::NoteOn { .. }) {
+                return;
+            }
+            if let Some(idx) = self
+                .queue
+                .iter()
+                .position(|e| !matches!(e.kind, MidiEventKind::NoteOff { .. }))
+            {
+                self.queue.remove(idx);
+            } else {
+                return;
+            }
         }
         let pos = self
             .queue
             .partition_point(|e| e.sample_time <= event.sample_time);
         self.queue.insert(pos, event);
+    }
+
+    #[inline]
+    fn safe_bpm(bpm: f32) -> f64 {
+        if bpm.is_finite() {
+            bpm.clamp(30.0, 300.0) as f64
+        } else {
+            96.0
+        }
     }
 
     /// Schedule a warm studio piano `I` major triad reference chord.
@@ -180,23 +208,31 @@ impl AccompanimentSynth {
         bpm: f32,
         velocity: i32,
     ) {
-        let samples_per_beat = (self.sample_rate as f64 * 60.0) / bpm.max(30.0) as f64;
-        let dur_samples = (duration_beats as f64 * samples_per_beat).round() as u64;
-        let end_sample = start_sample + dur_samples;
+        let samples_per_beat = (self.sample_rate as f64 * 60.0) / Self::safe_bpm(bpm);
+        let safe_dur = if duration_beats.is_finite() {
+            duration_beats.clamp(0.05, 32.0) as f64
+        } else {
+            2.0
+        };
+        let dur_samples = (safe_dur * samples_per_beat).round() as u64;
+        let base_end = start_sample.saturating_add(dur_samples);
+        let root = root_midi.clamp(24, 108);
 
         // Studio vocal-coach voicing: root bass + close upper triad
-        let notes = [root_midi - 12, root_midi, root_midi + 4, root_midi + 7];
+        let notes = [root - 12, root, root + 4, root + 7];
         for (idx, &k) in notes.iter().enumerate() {
             // Subtle 6 ms piano roll so the chord blooms naturally instead of sounding robotic
             let roll = (idx as f32 * 0.006 * self.sample_rate as f32) as u64;
+            let on_sample = start_sample.saturating_add(roll);
+            let off_sample = base_end.max(on_sample.saturating_add(1));
             let key = k.clamp(24, 108);
             self.schedule(ScheduledMidiEvent {
-                sample_time: start_sample + roll,
+                sample_time: on_sample,
                 channel: CH_PIANO,
                 kind: MidiEventKind::NoteOn { key, velocity },
             });
             self.schedule(ScheduledMidiEvent {
-                sample_time: end_sample,
+                sample_time: off_sample,
                 channel: CH_PIANO,
                 kind: MidiEventKind::NoteOff { key },
             });
@@ -205,16 +241,16 @@ impl AccompanimentSynth {
 
     /// Schedule a `V7 -> I` half-step modulation piano cadence into `target_root_midi`.
     pub fn schedule_v7_to_i_cue(&mut self, target_root_midi: i32, start_sample: u64, bpm: f32) {
-        let spb = (self.sample_rate as f64 * 60.0) / bpm.max(30.0) as f64;
-        let beat = spb.round() as u64;
+        let spb = (self.sample_rate as f64 * 60.0) / Self::safe_bpm(bpm);
+        let beat = (spb.round() as u64).max(2);
+        let root = target_root_midi.clamp(24, 108);
+        let v7_off = start_sample
+            .saturating_add(beat)
+            .saturating_sub(self.sample_rate as u64 / 50)
+            .max(start_sample.saturating_add(1));
 
         // V7 of target_root: bass = target - 5, upper voice leading: [target-1 (leading tone), target+2, target+5 (7th)]
-        let v7_notes = [
-            target_root_midi - 5,
-            target_root_midi - 1,
-            target_root_midi + 2,
-            target_root_midi + 5,
-        ];
+        let v7_notes = [root - 5, root - 1, root + 2, root + 5];
         for &k in &v7_notes {
             let key = k.clamp(24, 108);
             self.schedule(ScheduledMidiEvent {
@@ -223,21 +259,22 @@ impl AccompanimentSynth {
                 kind: MidiEventKind::NoteOn { key, velocity: 78 },
             });
             self.schedule(ScheduledMidiEvent {
-                sample_time: start_sample + beat - (self.sample_rate as u64 / 50),
+                sample_time: v7_off,
                 channel: CH_PIANO,
                 kind: MidiEventKind::NoteOff { key },
             });
         }
 
         // Resolve cleanly to I chord on beat 2
-        self.schedule_i_chord(target_root_midi, start_sample + beat, 1.8, bpm, 86);
+        self.schedule_i_chord(root, start_sample.saturating_add(beat), 1.8, bpm, 86);
     }
 
     /// Schedule a `2–4 beat` woodblock breath/audiation cue.
     pub fn schedule_breath_count(&mut self, start_sample: u64, beats: u32, bpm: f32) {
-        let spb = (self.sample_rate as f64 * 60.0) / bpm.max(30.0) as f64;
-        for b in 0..beats {
-            let t = start_sample + (b as f64 * spb).round() as u64;
+        let safe_beats = beats.min(16);
+        let spb = (self.sample_rate as f64 * 60.0) / Self::safe_bpm(bpm);
+        for b in 0..safe_beats {
+            let t = start_sample.saturating_add((b as f64 * spb).round() as u64);
             let key = if b == 0 { 80 } else { 76 };
             let vel = if b == 0 { 95 } else { 75 };
             self.schedule(ScheduledMidiEvent {
@@ -246,7 +283,7 @@ impl AccompanimentSynth {
                 kind: MidiEventKind::NoteOn { key, velocity: vel },
             });
             self.schedule(ScheduledMidiEvent {
-                sample_time: t + (self.sample_rate as u64 / 20),
+                sample_time: t.saturating_add((self.sample_rate as u64 / 20).max(1)),
                 channel: CH_METRONOME,
                 kind: MidiEventKind::NoteOff { key },
             });
@@ -263,7 +300,12 @@ impl AccompanimentSynth {
         velocity: i32,
     ) {
         let clamped_key = key.clamp(24, 108);
-        let dur_samples = (duration_secs.clamp(0.05, 4.0) * self.sample_rate as f32).round() as u64;
+        let safe_dur = if duration_secs.is_finite() {
+            duration_secs.clamp(0.05, 4.0)
+        } else {
+            0.5
+        };
+        let dur_samples = ((safe_dur * self.sample_rate as f32).round() as u64).max(1);
         self.schedule(ScheduledMidiEvent {
             sample_time: start_sample,
             channel,
@@ -273,7 +315,7 @@ impl AccompanimentSynth {
             },
         });
         self.schedule(ScheduledMidiEvent {
-            sample_time: start_sample + dur_samples,
+            sample_time: start_sample.saturating_add(dur_samples),
             channel,
             kind: MidiEventKind::NoteOff { key: clamped_key },
         });
@@ -282,16 +324,22 @@ impl AccompanimentSynth {
     /// Schedule a sustained harmonic chord on the chosen channel (`CH_PIANO` or `CH_PAD`).
     /// Zero heap allocations.
     pub fn schedule_chord(&mut self, spec: ChordSchedule) {
-        let spb = (self.sample_rate as f64 * 60.0) / spec.bpm.max(30.0) as f64;
-        let dur = (spec.duration_beats as f64 * spb).round() as u64;
-        let end = spec.start_sample + dur;
+        let spb = (self.sample_rate as f64 * 60.0) / Self::safe_bpm(spec.bpm);
+        let safe_dur = if spec.duration_beats.is_finite() {
+            spec.duration_beats.clamp(0.05, 64.0) as f64
+        } else {
+            2.0
+        };
+        let dur = (safe_dur * spb).round() as u64;
+        let base_end = spec.start_sample.saturating_add(dur);
+        let root = spec.root_midi.clamp(24, 108);
 
         let mut notes = [0_i32; 5];
-        notes[0] = (spec.root_midi - 12).clamp(24, 108);
+        notes[0] = (root - 12).clamp(24, 108);
         let mut count = 1usize;
         for &iv in spec.quality.intervals() {
             if count < notes.len() {
-                notes[count] = (spec.root_midi + iv).clamp(24, 108);
+                notes[count] = (root + iv).clamp(24, 108);
                 count += 1;
             }
         }
@@ -302,8 +350,10 @@ impl AccompanimentSynth {
             } else {
                 0
             };
+            let on_sample = spec.start_sample.saturating_add(roll);
+            let off_sample = base_end.max(on_sample.saturating_add(1));
             self.schedule(ScheduledMidiEvent {
-                sample_time: spec.start_sample + roll,
+                sample_time: on_sample,
                 channel: spec.channel,
                 kind: MidiEventKind::NoteOn {
                     key,
@@ -311,7 +361,7 @@ impl AccompanimentSynth {
                 },
             });
             self.schedule(ScheduledMidiEvent {
-                sample_time: end,
+                sample_time: off_sample,
                 channel: spec.channel,
                 kind: MidiEventKind::NoteOff { key },
             });
@@ -324,41 +374,50 @@ impl AccompanimentSynth {
     /// 3. Sing (continuous `guide_level` `0.0..=1.0` piano melody guide + harmonic backing)
     pub fn schedule_exercise_phrase(&mut self, req: PhraseSchedule<'_>) {
         let exercise = req.exercise;
-        let root_midi = req.root_midi;
-        let bpm = req.bpm;
-        let breath_beats = req.breath_beats;
+        let root_midi = req.root_midi.clamp(24, 108);
+        let bpm = Self::safe_bpm(req.bpm) as f32;
+        let breath_beats = req.breath_beats.min(16);
         let use_v7_modulation = req.use_v7_modulation;
-        let guide_level = req.guide_level;
+        let guide_level = if req.guide_level.is_finite() {
+            req.guide_level.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let start_sample = req.start_sample;
 
         self.all_notes_off();
-        let spb = (self.sample_rate as f64 * 60.0) / bpm.max(30.0) as f64;
-        let beat_to_smp = |b: f32| start_sample + (b as f64 * spb).round() as u64;
+        let spb = (self.sample_rate as f64 * 60.0) / bpm as f64;
+        let beat_to_smp =
+            |b: f32| start_sample.saturating_add((b.max(0.0) as f64 * spb).round() as u64);
 
-        let ctx_beats = exercise.context_beats;
+        let ctx_beats = exercise.context_beats.max(0.0);
         let breath_start_sample = beat_to_smp(ctx_beats);
         let sing_start_beat = ctx_beats + breath_beats as f32;
 
         // 1. Contextualize phase
         match exercise.category {
             ExerciseCategory::CallAndResponse => {
-                // Play gentle I chord + melodic call motif during Contextualize
+                // Play gentle I chord + melodic call motif (on CH_GUIDE, bounded to context_beats)
                 self.schedule_chord(ChordSchedule {
                     channel: CH_PIANO,
                     root_midi,
                     quality: exercise.chord_quality,
                     start_sample,
-                    duration_beats: 1.5,
+                    duration_beats: ctx_beats.clamp(0.25, 1.5),
                     bpm,
                     velocity: 70,
                 });
                 for seg in &exercise.segments {
+                    if seg.start_beat >= ctx_beats {
+                        continue;
+                    }
                     let key = (root_midi as f32 + seg.start_semitone).round() as i32;
                     let t_on = beat_to_smp(seg.start_beat);
-                    let t_off = beat_to_smp(seg.start_beat + seg.duration_beats * 0.90);
+                    let end_beat = (seg.start_beat + seg.duration_beats * 0.90).min(ctx_beats);
+                    let t_off = beat_to_smp(end_beat).max(t_on.saturating_add(1));
                     self.schedule(ScheduledMidiEvent {
                         sample_time: t_on,
-                        channel: CH_PIANO,
+                        channel: CH_GUIDE,
                         kind: MidiEventKind::NoteOn {
                             key: key.clamp(24, 108),
                             velocity: 88,
@@ -366,7 +425,7 @@ impl AccompanimentSynth {
                     });
                     self.schedule(ScheduledMidiEvent {
                         sample_time: t_off,
-                        channel: CH_PIANO,
+                        channel: CH_GUIDE,
                         kind: MidiEventKind::NoteOff {
                             key: key.clamp(24, 108),
                         },
@@ -382,7 +441,7 @@ impl AccompanimentSynth {
                         root_midi,
                         quality: exercise.chord_quality,
                         start_sample,
-                        duration_beats: ctx_beats.min(2.5),
+                        duration_beats: ctx_beats.clamp(0.25, 2.5),
                         bpm,
                         velocity: 78,
                     });
@@ -407,7 +466,7 @@ impl AccompanimentSynth {
                         root_midi,
                         quality: exercise.chord_quality,
                         start_sample,
-                        duration_beats: ctx_beats.min(2.0),
+                        duration_beats: ctx_beats.clamp(0.25, 2.0),
                         bpm,
                         velocity: 84,
                     });
@@ -425,10 +484,11 @@ impl AccompanimentSynth {
         if matches!(
             exercise.category,
             ExerciseCategory::ChromaticVocalise | ExerciseCategory::SovtGlide
-        ) {
+        ) && exercise.sing_beats > 0.0
+        {
             let mut pulse_beat = 0.0_f32;
-            while pulse_beat < exercise.sing_beats - 1.0 {
-                let rem = (exercise.sing_beats - pulse_beat).min(5.5);
+            while pulse_beat == 0.0 || pulse_beat < exercise.sing_beats - 1.0 {
+                let rem = (exercise.sing_beats - pulse_beat).clamp(0.25, 5.5);
                 self.schedule_chord(ChordSchedule {
                     channel: CH_PIANO,
                     root_midi,
@@ -442,17 +502,17 @@ impl AccompanimentSynth {
             }
         }
 
-        let guide_clamped = guide_level.clamp(0.0, 1.0);
-        if guide_clamped > 0.01 {
-            // Smooth 100% -> 0% guide-melody fader mapped to MIDI velocity (18..=86)
-            let vel = (18.0 + guide_clamped * 68.0).round() as i32;
+        if guide_level > 0.01 {
+            // Smooth 100% -> 0% guide-melody fader on CH_GUIDE (independent of CH_PIANO chords)
+            let vel = (18.0 + guide_level * 68.0).round() as i32;
             for seg in &exercise.segments {
                 let key = (root_midi as f32 + seg.start_semitone).round() as i32;
                 let t_on = beat_to_smp(sing_start_beat + seg.start_beat);
-                let t_off = beat_to_smp(sing_start_beat + seg.start_beat + seg.duration_beats * 0.92);
+                let t_off = beat_to_smp(sing_start_beat + seg.start_beat + seg.duration_beats * 0.92)
+                    .max(t_on.saturating_add(1));
                 self.schedule(ScheduledMidiEvent {
                     sample_time: t_on,
-                    channel: CH_PIANO,
+                    channel: CH_GUIDE,
                     kind: MidiEventKind::NoteOn {
                         key: key.clamp(24, 108),
                         velocity: vel,
@@ -460,7 +520,7 @@ impl AccompanimentSynth {
                 });
                 self.schedule(ScheduledMidiEvent {
                     sample_time: t_off,
-                    channel: CH_PIANO,
+                    channel: CH_GUIDE,
                     kind: MidiEventKind::NoteOff {
                         key: key.clamp(24, 108),
                     },
@@ -479,11 +539,12 @@ impl AccompanimentSynth {
         out_left: &mut [f32],
         out_right: &mut [f32],
     ) {
-        let total_frames = out_left.len().min(out_right.len()).min(self.scratch_l.len());
+        let total_frames = out_left.len().min(out_right.len());
+        let max_scratch = self.scratch_l.len();
         let mut offset = 0usize;
 
         while offset < total_frames {
-            let current_sample = block_start_sample + offset as u64;
+            let current_sample = block_start_sample.saturating_add(offset as u64);
 
             // Dispatch any events due at or before `current_sample`.
             while let Some(&ev) = self.queue.first() {
@@ -496,14 +557,18 @@ impl AccompanimentSynth {
             }
 
             // Determine how many samples until the next scheduled event (or end of block).
-            let next_event_offset = self
+            let remaining = (total_frames - offset).min(max_scratch);
+            let until_next = self
                 .queue
                 .first()
-                .map(|ev| ev.sample_time.saturating_sub(block_start_sample) as usize)
-                .unwrap_or(total_frames)
-                .min(total_frames);
+                .map(|ev| {
+                    ev.sample_time
+                        .saturating_sub(current_sample)
+                        .min(remaining as u64) as usize
+                })
+                .unwrap_or(remaining);
 
-            let chunk_len = next_event_offset.saturating_sub(offset).max(1).min(total_frames - offset);
+            let chunk_len = until_next.max(1).min(remaining);
 
             let sl = &mut self.scratch_l[..chunk_len];
             let sr = &mut self.scratch_r[..chunk_len];
@@ -544,7 +609,8 @@ impl AccompanimentSynth {
         if channel == CH_METRONOME {
             key
         } else {
-            (key + self.transpose_semitones as i32).clamp(0, 127)
+            key.saturating_add(self.transpose_semitones as i32)
+                .clamp(0, 127)
         }
     }
 }

@@ -1,10 +1,13 @@
 //! Local 100%-offline Voice Journal, audio snippet archive, and profile persistence.
 //!
 //! Stores session history (`journal.json`), latency-aligned WAV takes (`takes/*.wav`),
-//! and persisted vocal/calibration profiles cleanly inside the user's local data directory.
+//! and persisted vocal/calibration profiles cleanly inside the user's local data directory
+//! using atomic temp-file writes and path-traversal guards.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dsp_core::calibration::CalibrationProfile;
@@ -103,13 +106,21 @@ impl OfflineJournalStore {
         self.root_dir.join("phrases.json")
     }
 
+    fn safe_sub_path(&self, subdir: &str, fname: &str, label: &str) -> Result<PathBuf> {
+        validate_safe_filename(fname, label)?;
+        Ok(self.root_dir.join(subdir).join(fname))
+    }
+
     fn safe_phrase_path(&self, fname: &str) -> Result<PathBuf> {
-        let file_name = Path::new(fname)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty() && *n == fname)
-            .ok_or_else(|| AudioEngineError::InvalidState("Invalid phrase filename".into()))?;
-        Ok(self.root_dir.join("phrases").join(file_name))
+        self.safe_sub_path("phrases", fname, "phrase")
+    }
+
+    fn safe_pack_path(&self, fname: &str) -> Result<PathBuf> {
+        self.safe_sub_path("packs", fname, "pack")
+    }
+
+    fn safe_take_path(&self, fname: &str) -> Result<PathBuf> {
+        self.safe_sub_path("takes", fname, "take")
     }
 
     /// Parse and persist an imported `.mid` or `.musicxml`/`.xml` file so it remains available across restarts.
@@ -119,7 +130,7 @@ impl OfflineJournalStore {
         ext: &str,
         bytes: &[u8],
     ) -> Result<MelodyPhrase> {
-        let ext_lower = ext.trim().to_ascii_lowercase();
+        let ext_lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
         let is_xml = ext_lower == "xml" || ext_lower == "musicxml";
         let phrase = if is_xml {
             parse_musicxml_bytes(bytes, title.to_string()).map_err(AudioEngineError::InvalidState)?
@@ -128,9 +139,14 @@ impl OfflineJournalStore {
         };
         let fname = format!("{}.{}", phrase.id, if is_xml { "musicxml" } else { "mid" });
         let path = self.safe_phrase_path(&fname)?;
-        fs::write(path, bytes)?;
+        atomic_write(&path, bytes)?;
 
-        let mut metas = self.read_phrase_index();
+        let mut metas = self.read_phrase_index()?;
+        for old in metas.iter().filter(|m| m.id == phrase.id && m.filename != fname) {
+            if let Ok(old_path) = self.safe_phrase_path(&old.filename) {
+                let _ = fs::remove_file(old_path);
+            }
+        }
         metas.retain(|m| m.id != phrase.id);
         metas.push(SavedMidiMeta {
             id: phrase.id.clone(),
@@ -138,8 +154,8 @@ impl OfflineJournalStore {
             filename: fname,
         });
         let json = serde_json::to_string_pretty(&metas)
-            .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
-        fs::write(self.phrases_index_path(), json)?;
+            .map_err(|e| AudioEngineError::Serialization(e.to_string()))?;
+        atomic_write(&self.phrases_index_path(), json.as_bytes())?;
         Ok(phrase)
     }
 
@@ -151,7 +167,10 @@ impl OfflineJournalStore {
     /// Load all persisted custom `.mid` and `.musicxml` phrases from disk.
     pub fn load_custom_midis(&self) -> Vec<MelodyPhrase> {
         let mut out = Vec::new();
-        for meta in self.read_phrase_index() {
+        let Ok(metas) = self.read_phrase_index() else {
+            return out;
+        };
+        for meta in metas {
             let Ok(path) = self.safe_phrase_path(&meta.filename) else {
                 continue;
             };
@@ -171,15 +190,6 @@ impl OfflineJournalStore {
         out
     }
 
-    fn safe_pack_path(&self, fname: &str) -> Result<PathBuf> {
-        let file_name = Path::new(fname)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty() && *n == fname)
-            .ok_or_else(|| AudioEngineError::InvalidState("Invalid pack filename".into()))?;
-        Ok(self.root_dir.join("packs").join(file_name))
-    }
-
     /// Validate and persist a community Exercise Pack JSON file.
     pub fn save_exercise_pack(&self, json_str: &str) -> Result<ExercisePack> {
         let pack =
@@ -187,8 +197,8 @@ impl OfflineJournalStore {
         let fname = format!("{}.json", pack.id);
         let path = self.safe_pack_path(&fname)?;
         let normalized = serde_json::to_string_pretty(&pack)
-            .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
-        fs::write(path, normalized)?;
+            .map_err(|e| AudioEngineError::Serialization(e.to_string()))?;
+        atomic_write(&path, normalized.as_bytes())?;
         Ok(pack)
     }
 
@@ -215,32 +225,36 @@ impl OfflineJournalStore {
     /// Delete a persisted community Exercise Pack by ID.
     pub fn delete_exercise_pack(&self, pack_id: &str) -> Result<()> {
         let fname = format!("{pack_id}.json");
-        if let Ok(path) = self.safe_pack_path(&fname) {
-            let _ = fs::remove_file(path);
+        let path = self.safe_pack_path(&fname)?;
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(AudioEngineError::Io(e)),
         }
-        Ok(())
     }
 
-    /// Delete a persisted custom `.mid` phrase and its `.mid` file.
+    /// Delete a persisted custom `.mid` / `.musicxml` phrase and its file.
     pub fn delete_custom_midi(&self, id: &str) -> Result<()> {
-        let mut metas = self.read_phrase_index();
+        let mut metas = self.read_phrase_index()?;
         if let Some(pos) = metas.iter().position(|m| m.id == id) {
             let removed = metas.remove(pos);
             if let Ok(path) = self.safe_phrase_path(&removed.filename) {
                 let _ = fs::remove_file(path);
             }
             let json = serde_json::to_string_pretty(&metas)
-                .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
-            fs::write(self.phrases_index_path(), json)?;
+                .map_err(|e| AudioEngineError::Serialization(e.to_string()))?;
+            atomic_write(&self.phrases_index_path(), json.as_bytes())?;
         }
         Ok(())
     }
 
-    fn read_phrase_index(&self) -> Vec<SavedMidiMeta> {
-        let Ok(raw) = fs::read_to_string(self.phrases_index_path()) else {
-            return Vec::new();
-        };
-        serde_json::from_str(&raw).unwrap_or_default()
+    fn read_phrase_index(&self) -> Result<Vec<SavedMidiMeta>> {
+        let path = self.phrases_index_path();
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let raw = fs::read_to_string(&path)?;
+        serde_json::from_str(&raw).map_err(|e| AudioEngineError::Serialization(e.to_string()))
     }
 
     pub fn load_vocal_profile(&self) -> Option<VocalProfile> {
@@ -250,9 +264,18 @@ impl OfflineJournalStore {
 
     pub fn save_vocal_profile(&self, profile: &VocalProfile) -> Result<()> {
         let json = serde_json::to_string_pretty(profile)
-            .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
-        fs::write(self.profile_path(), json)?;
+            .map_err(|e| AudioEngineError::Serialization(e.to_string()))?;
+        atomic_write(&self.profile_path(), json.as_bytes())?;
         Ok(())
+    }
+
+    /// Delete the persisted `vocal_profile.json` file (no-op if it does not exist).
+    pub fn delete_vocal_profile(&self) -> Result<()> {
+        match fs::remove_file(self.profile_path()) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(AudioEngineError::Io(e)),
+        }
     }
 
     pub fn load_calibration(&self) -> Option<CalibrationProfile> {
@@ -262,8 +285,8 @@ impl OfflineJournalStore {
 
     pub fn save_calibration(&self, cal: &CalibrationProfile) -> Result<()> {
         let json = serde_json::to_string_pretty(cal)
-            .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
-        fs::write(self.calibration_path(), json)?;
+            .map_err(|e| AudioEngineError::Serialization(e.to_string()))?;
+        atomic_write(&self.calibration_path(), json.as_bytes())?;
         Ok(())
     }
 
@@ -272,16 +295,17 @@ impl OfflineJournalStore {
         if !path.exists() {
             return Ok(Vec::new());
         }
-        let raw = fs::read_to_string(path)?;
-        let mut entries: Vec<JournalEntry> = serde_json::from_str(&raw).unwrap_or_default();
+        let raw = fs::read_to_string(&path)?;
+        let mut entries: Vec<JournalEntry> = serde_json::from_str(&raw)
+            .map_err(|e| AudioEngineError::Serialization(format!("Corrupt journal.json: {e}")))?;
         entries.sort_by_key(|a| std::cmp::Reverse(a.timestamp_unix));
         Ok(entries)
     }
 
     fn write_entries(&self, entries: &[JournalEntry]) -> Result<()> {
         let json = serde_json::to_string_pretty(entries)
-            .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
-        fs::write(self.journal_path(), json)?;
+            .map_err(|e| AudioEngineError::Serialization(e.to_string()))?;
+        atomic_write(&self.journal_path(), json.as_bytes())?;
         Ok(())
     }
 
@@ -299,22 +323,38 @@ impl OfflineJournalStore {
             entry.timestamp_unix = now;
         }
         if entry.id.is_empty() {
-            entry.id = format!("take-{now}-{}", entries_nonce());
+            entry.id = format!("take-{now}-{}", next_entry_nonce());
+        } else if !is_safe_id(&entry.id) {
+            return Err(AudioEngineError::InvalidState(
+                "Invalid journal entry ID".into(),
+            ));
         }
 
+        // Never trust a caller-supplied wav_filename when saving a new entry.
+        entry.wav_filename = None;
+
+        // Read existing entries BEFORE writing any WAV so corrupt journal.json fails safely.
+        let mut entries = self.list_entries()?;
+
+        let mut written_wav_path: Option<PathBuf> = None;
         if let Some(t) = take {
-            if !t.vocal_mono.is_empty() {
+            if t.len_samples() > 0 {
                 let fname = format!("{}.wav", entry.id);
-                let wav_path = self.root_dir.join("takes").join(&fname);
+                let wav_path = self.safe_take_path(&fname)?;
                 t.export_wav(&wav_path, 1.0, 0.42)?;
                 entry.wav_filename = Some(fname);
                 entry.duration_secs = t.duration_secs();
+                written_wav_path = Some(wav_path);
             }
         }
 
-        let mut entries = self.list_entries()?;
         entries.insert(0, entry.clone());
-        self.write_entries(&entries)?;
+        if let Err(e) = self.write_entries(&entries) {
+            if let Some(p) = written_wav_path {
+                let _ = fs::remove_file(p);
+            }
+            return Err(e);
+        }
         Ok(entry)
     }
 
@@ -326,15 +366,6 @@ impl OfflineJournalStore {
             self.write_entries(&entries)?;
         }
         Ok(())
-    }
-
-    fn safe_take_path(&self, fname: &str) -> Result<PathBuf> {
-        let file_name = Path::new(fname)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty() && *n == fname)
-            .ok_or_else(|| AudioEngineError::InvalidState("Invalid take filename".into()))?;
-        Ok(self.root_dir.join("takes").join(file_name))
     }
 
     /// Delete a journal entry and its associated WAV snippet if present.
@@ -352,7 +383,7 @@ impl OfflineJournalStore {
         Ok(())
     }
 
-    /// Load a saved stereo WAV take back into a playable `VocalMirrorTake`.
+    /// Load a saved WAV take (16/24/32-bit int or 32-bit float) back into a playable `VocalMirrorTake`.
     pub fn load_take_wav(&self, id: &str) -> Result<VocalMirrorTake> {
         let entries = self.list_entries()?;
         let entry = entries
@@ -365,15 +396,36 @@ impl OfflineJournalStore {
         let path = self.safe_take_path(&fname)?;
 
         let mut reader = hound::WavReader::open(path)
-            .map_err(|e| AudioEngineError::Stream(e.to_string()))?;
+            .map_err(|e| AudioEngineError::Wav(e.to_string()))?;
         let spec = reader.spec();
         let ch = spec.channels.max(1) as usize;
 
-        let samples_f32: Vec<f32> = reader
-            .samples::<i16>()
-            .filter_map(|s| s.ok())
-            .map(|s| s as f32 / 32768.0)
-            .collect();
+        let samples_f32: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
+            (hound::SampleFormat::Int, 16) => reader
+                .samples::<i16>()
+                .map(|r| r.map(|s| s as f32 / 32768.0))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| AudioEngineError::Wav(e.to_string()))?,
+            (hound::SampleFormat::Int, 24) => reader
+                .samples::<i32>()
+                .map(|r| r.map(|s| s as f32 / 8_388_608.0))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| AudioEngineError::Wav(e.to_string()))?,
+            (hound::SampleFormat::Int, 32) => reader
+                .samples::<i32>()
+                .map(|r| r.map(|s| (s as f64 / 2_147_483_648.0) as f32))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| AudioEngineError::Wav(e.to_string()))?,
+            (hound::SampleFormat::Float, 32) => reader
+                .samples::<f32>()
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| AudioEngineError::Wav(e.to_string()))?,
+            (fmt, bits) => {
+                return Err(AudioEngineError::Wav(format!(
+                    "Unsupported WAV format: {fmt:?} {bits}-bit"
+                )));
+            }
+        };
 
         let frames = samples_f32.len() / ch;
         let mut ref_left = Vec::with_capacity(frames);
@@ -388,7 +440,7 @@ impl OfflineJournalStore {
         }
 
         Ok(VocalMirrorTake {
-            sample_rate: spec.sample_rate,
+            sample_rate: spec.sample_rate.max(8_000),
             vocal_mono,
             ref_left,
             ref_right,
@@ -403,9 +455,117 @@ struct SavedMidiMeta {
     filename: String,
 }
 
-fn entries_nonce() -> u32 {
-    SystemTime::now()
+fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn validate_safe_filename(fname: &str, label: &str) -> Result<()> {
+    if fname.is_empty()
+        || fname.len() > 200
+        || fname.ends_with('.')
+        || fname.ends_with(' ')
+        || fname.contains('/')
+        || fname.contains('\\')
+        || fname.contains("..")
+    {
+        return Err(AudioEngineError::InvalidState(format!(
+            "Invalid {label} filename"
+        )));
+    }
+    let single = Path::new(fname)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| *n == fname);
+    if single.is_none() {
+        return Err(AudioEngineError::InvalidState(format!(
+            "Invalid {label} filename"
+        )));
+    }
+    // Reject Windows reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9).
+    let stem = fname
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return Err(AudioEngineError::InvalidState(format!(
+            "Reserved {label} filename"
+        )));
+    }
+    Ok(())
+}
+
+fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<()> {
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let base = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp_path = dest.with_file_name(format!(".{base}.{}.{seq}.tmp", std::process::id()));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AudioEngineError::Io(e));
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, dest) {
+        #[cfg(target_os = "windows")]
+        {
+            if dest.exists() {
+                let _ = fs::remove_file(dest);
+                if fs::rename(&tmp_path, dest).is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AudioEngineError::Io(e));
+    }
+    Ok(())
+}
+
+fn next_entry_nonce() -> String {
+    static ENTRY_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = ENTRY_SEQ.fetch_add(1, Ordering::Relaxed);
+    let micros = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.subsec_micros())
-        .unwrap_or(0)
+        .unwrap_or(0);
+    format!("{micros:06}-{seq}")
 }

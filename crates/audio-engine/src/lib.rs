@@ -13,5 +13,5 @@ pub use engine::{enforce_safe_monitoring, AudioRtCommand, StudioAudioEngine};
 pub use error::{AudioEngineError, Result};
 pub use journal::{JournalEntry, OfflineJournalStore};
 pub use mirror::{VocalMirrorRecorder, VocalMirrorTake};
-pub use synth::{AccompanimentSynth, CH_METRONOME, CH_PAD, CH_PIANO};
+pub use synth::{AccompanimentSynth, CH_GUIDE, CH_METRONOME, CH_PAD, CH_PIANO};
 pub use worker::{LessonStage, LessonStateSnapshot, MonitoringMode, ProfilerStage, TelemetrySnapshot};
