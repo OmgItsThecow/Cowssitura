@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Cowssitura — Vocal &amp; Ear Training Studio</title>
   </head>
   <body>
@@ -54,10 +54,11 @@
         </div>
       </div>
 
+      <main class="app-main">
       <!-- ================================================================ -->
       <!-- VIEW 1: FOCUSED 8-STEP STUDIO SETUP WIZARD                       -->
       <!-- ================================================================ -->
-      <main id="screen-setup" class="stage">
+      <div id="screen-setup" class="stage">
         <div class="wizard-card">
           <div class="step-meta">
             <span id="step-kicker" class="kicker">SOUNDCHECK · STEP 1 OF 8</span>
@@ -88,7 +89,7 @@
             </div>
 
             <div class="action-center">
-              <button id="btn-start-engine" class="btn btn-primary btn-lg" data-i18n="s1.connect">
+              <button id="btn-start-engine" class="btn btn-primary btn-lg" type="button" data-i18n="s1.connect">
                 Connect Audio &amp; Play Test Chord
               </button>
             </div>
@@ -103,7 +104,7 @@
                 <button id="btn-step1-chord" class="btn btn-ghost" type="button">
                   <span data-i18n="s1.chordAgain">Play Piano Chord Again</span> <span class="kbd">Space</span>
                 </button>
-                <span id="step1-note-check" class="mono small-val">Listening...</span>
+                <span id="step1-note-check" class="mono small-val" data-i18n="s1.listening">Listening...</span>
               </div>
             </div>
           </section>
@@ -125,12 +126,12 @@
             </div>
 
             <div class="action-center">
-              <button id="btn-cal-noise" class="btn btn-primary btn-lg" data-i18n="s2.btn">
+              <button id="btn-cal-noise" class="btn btn-primary btn-lg" type="button" data-i18n="s2.btn">
                 Listen to Room Silence (2 s)
               </button>
             </div>
 
-            <div id="res-noise" class="result-banner hidden"></div>
+            <div id="res-noise" class="result-banner hidden" aria-live="polite"></div>
 
             <details class="advanced-fold">
               <summary data-i18n="s2.manual">Adjust noise gate manually</summary>
@@ -142,37 +143,6 @@
                 <input id="slider-gate" type="range" min="-65" max="-25" step="0.5" value="-52" />
               </div>
             </details>
-
-          <details id="drone-fold" class="customize-fold">
-            <summary class="drone-summary">
-              <span data-i18n="drone.title">Drone / Tanpura</span>
-              <span id="drone-pill" class="mono small-val">OFF</span>
-            </summary>
-            <div class="customize-body">
-              <div class="drone-top-row">
-                <button id="btn-drone-toggle" class="btn btn-secondary" type="button" data-i18n="drone.start">
-                  ▶ Start Drone
-                </button>
-                <div class="drone-root-step">
-                  <button id="btn-drone-prev" class="mini-seg-btn" type="button">−</button>
-                  <span id="drone-root-val" class="mono small-val" style="min-width: 28px; text-align: center;">C3</span>
-                  <button id="btn-drone-next" class="mini-seg-btn" type="button">+</button>
-                </div>
-              </div>
-              <div class="segmented" id="drone-voicing-seg" style="margin: 10px 0;">
-                <button class="seg-btn active" data-voicing="WarmFifth" type="button" data-i18n="drone.v5">Warm 1+5</button>
-                <button class="seg-btn" data-voicing="Tanpura" type="button" data-i18n="drone.tanpura">Tanpura</button>
-                <button class="seg-btn" data-voicing="OctaveRoot" type="button" data-i18n="drone.root">Root</button>
-              </div>
-              <div class="field" style="margin-bottom: 0;">
-                <div class="label-row">
-                  <label for="drone-gain" data-i18n="drone.vol">Drone Level</label>
-                  <span id="drone-gain-val" class="mono small-val">45%</span>
-                </div>
-                <input id="drone-gain" type="range" min="10" max="100" step="5" value="45" />
-              </div>
-            </div>
-          </details>
           </section>
 
           <!-- STEP 3: Headphone Bleed -->
@@ -189,12 +159,12 @@
             </div>
 
             <div class="action-center">
-              <button id="btn-cal-bleed" class="btn btn-primary btn-lg" data-i18n="s3.btn">
+              <button id="btn-cal-bleed" class="btn btn-primary btn-lg" type="button" data-i18n="s3.btn">
                 Run Headphone Check (2 s)
               </button>
             </div>
 
-            <div id="res-bleed" class="result-banner hidden"></div>
+            <div id="res-bleed" class="result-banner hidden" aria-live="polite"></div>
           </section>
 
           <!-- STEP 4: Timing & Safe Monitoring -->
@@ -206,7 +176,7 @@
             </p>
 
             <div class="action-center">
-              <button id="btn-cal-latency" class="btn btn-primary btn-lg" data-i18n="s4.btn">
+              <button id="btn-cal-latency" class="btn btn-primary btn-lg" type="button" data-i18n="s4.btn">
                 Measure Timing Chirp
               </button>
               <button id="btn-test-mirror" class="btn btn-secondary" type="button">
@@ -214,7 +184,7 @@
               </button>
             </div>
 
-            <div id="res-latency" class="result-banner hidden"></div>
+            <div id="res-latency" class="result-banner hidden" aria-live="polite"></div>
 
             <div class="sub-panel">
               <div class="label-row" style="margin-bottom: 8px;">
@@ -222,9 +192,9 @@
                 <span id="monitor-safety-tag" class="mono small-val">SAFE MODE</span>
               </div>
               <div class="segmented" id="monitor-mode-group">
-                <button class="seg-btn" data-mode="Off" data-i18n="s4.off">Off</button>
-                <button class="seg-btn active" data-mode="ComfortReverbOnly" data-i18n="s4.reverb">Comfort Reverb</button>
-                <button class="seg-btn" data-mode="DryAndReverb" id="btn-mode-dry" data-i18n="s4.dry">
+                <button class="seg-btn" type="button" data-mode="Off" aria-pressed="false" data-i18n="s4.off">Off</button>
+                <button class="seg-btn active" type="button" data-mode="ComfortReverbOnly" aria-pressed="true" data-i18n="s4.reverb">Comfort Reverb</button>
+                <button class="seg-btn" type="button" data-mode="DryAndReverb" id="btn-mode-dry" aria-pressed="false" data-i18n="s4.dry">
                   Dry + Reverb (&lt; 12 ms)
                 </button>
               </div>
@@ -245,15 +215,15 @@
 
             <div class="pitch-focus">
               <div id="step5-note" class="big-note">--</div>
-              <div id="step5-hz" class="mono small-val">Waiting for voice...</div>
+              <div id="step5-hz" class="mono small-val" data-i18n="prof.waiting">Waiting for voice...</div>
               <div class="progress-track">
-                <div id="prog-speaking" class="progress-fill" style="width: 0%"></div>
+                <div id="prog-speaking" class="progress-fill" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width: 0%"></div>
               </div>
               <div id="cnt-speaking" class="mono small-val">0 / 20</div>
             </div>
 
             <div class="action-center">
-              <button id="btn-prof-speaking" class="btn btn-primary btn-lg" data-i18n="s5.btn">
+              <button id="btn-prof-speaking" class="btn btn-primary btn-lg" type="button" aria-pressed="false" data-i18n="s5.btn">
                 Start Recording Speaking Voice
               </button>
             </div>
@@ -269,15 +239,15 @@
 
             <div class="pitch-focus">
               <div id="step6-note" class="big-note">--</div>
-              <div id="step6-hz" class="mono small-val">Waiting for voice...</div>
+              <div id="step6-hz" class="mono small-val" data-i18n="prof.waiting">Waiting for voice...</div>
               <div class="progress-track">
-                <div id="prog-low" class="progress-fill" style="width: 0%"></div>
+                <div id="prog-low" class="progress-fill" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width: 0%"></div>
               </div>
               <div id="cnt-low" class="mono small-val">0 / 20</div>
             </div>
 
             <div class="action-center">
-              <button id="btn-prof-low" class="btn btn-primary btn-lg" data-i18n="s6.btn">
+              <button id="btn-prof-low" class="btn btn-primary btn-lg" type="button" aria-pressed="false" data-i18n="s6.btn">
                 Start Capturing Low Range
               </button>
             </div>
@@ -293,18 +263,18 @@
 
             <div class="pitch-focus">
               <div id="step7-note" class="big-note">--</div>
-              <div id="step7-hz" class="mono small-val">Waiting for voice...</div>
-              <div id="step7-yell-warn" class="yell-pill hidden" data-i18n="s7.yell">
+              <div id="step7-hz" class="mono small-val" data-i18n="prof.waiting">Waiting for voice...</div>
+              <div id="step7-yell-warn" class="yell-pill hidden" role="alert" data-i18n="s7.yell">
                 Easy on the volume — try keeping effort light as you go higher
               </div>
               <div class="progress-track">
-                <div id="prog-high" class="progress-fill" style="width: 0%"></div>
+                <div id="prog-high" class="progress-fill" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width: 0%"></div>
               </div>
               <div id="cnt-high" class="mono small-val">0 / 20</div>
             </div>
 
             <div class="action-center">
-              <button id="btn-prof-high" class="btn btn-primary btn-lg" data-i18n="s7.btn">
+              <button id="btn-prof-high" class="btn btn-primary btn-lg" type="button" aria-pressed="false" data-i18n="s7.btn">
                 Start Capturing High Range
               </button>
             </div>
@@ -383,12 +353,12 @@
             </div>
           </div>
         </div>
-      </main>
+      </div>
 
       <!-- ================================================================ -->
       <!-- VIEW 2: STREAMLINED PRACTICE STUDIO + OPTIONAL INSPECTOR         -->
       <!-- ================================================================ -->
-      <main id="screen-studio" class="studio-layout hidden">
+      <div id="screen-studio" class="studio-layout hidden">
         <aside class="studio-sidebar">
           <!-- Beginner Guided Session Card -->
           <div id="guided-session-card" class="guided-card">
@@ -410,7 +380,7 @@
               <div class="pack-actions">
                 <label class="link-btn" style="cursor: pointer;">
                   <span data-i18n="pack.import">+ Pack</span>
-                  <input id="input-pack-file" type="file" accept=".json" style="display: none;" />
+                  <input id="input-pack-file" type="file" accept=".json" class="sr-only" />
                 </label>
                 <button id="btn-pack-template" class="link-btn" type="button" data-i18n="pack.template">
                   Template
@@ -441,11 +411,11 @@
 
               <div class="field">
                 <div class="label-row">
-                  <label data-i18n="ctrl.breath">Breath Count-In</label>
-                  <div class="mini-seg" id="breath-seg">
-                    <button class="mini-seg-btn" data-beats="2" type="button">2</button>
-                    <button class="mini-seg-btn active" data-beats="3" type="button">3</button>
-                    <button class="mini-seg-btn" data-beats="4" type="button">4</button>
+                  <span id="lbl-breath" data-i18n="ctrl.breath">Breath Count-In</span>
+                  <div class="mini-seg" id="breath-seg" role="group" aria-labelledby="lbl-breath">
+                    <button class="mini-seg-btn" data-beats="2" type="button" aria-pressed="false">2</button>
+                    <button class="mini-seg-btn active" data-beats="3" type="button" aria-pressed="true">3</button>
+                    <button class="mini-seg-btn" data-beats="4" type="button" aria-pressed="false">4</button>
                   </div>
                 </div>
               </div>
@@ -455,23 +425,23 @@
           <details id="drone-fold" class="customize-fold">
             <summary class="drone-summary">
               <span data-i18n="drone.title">Drone / Tanpura</span>
-              <span id="drone-pill" class="mono small-val">OFF</span>
+              <span id="drone-pill" class="mono small-val" data-i18n="drone.off">OFF</span>
             </summary>
             <div class="customize-body">
               <div class="drone-top-row">
-                <button id="btn-drone-toggle" class="btn btn-secondary" type="button" data-i18n="drone.start">
+                <button id="btn-drone-toggle" class="btn btn-secondary" type="button" aria-pressed="false" data-i18n="drone.start">
                   ▶ Start Drone
                 </button>
                 <div class="drone-root-step">
-                  <button id="btn-drone-prev" class="mini-seg-btn" type="button">−</button>
+                  <button id="btn-drone-prev" class="mini-seg-btn" type="button" aria-label="Lower drone root">−</button>
                   <span id="drone-root-val" class="mono small-val" style="min-width: 28px; text-align: center;">C3</span>
-                  <button id="btn-drone-next" class="mini-seg-btn" type="button">+</button>
+                  <button id="btn-drone-next" class="mini-seg-btn" type="button" aria-label="Raise drone root">+</button>
                 </div>
               </div>
               <div class="segmented" id="drone-voicing-seg" style="margin: 10px 0;">
-                <button class="seg-btn active" data-voicing="WarmFifth" type="button" data-i18n="drone.v5">Warm 1+5</button>
-                <button class="seg-btn" data-voicing="Tanpura" type="button" data-i18n="drone.tanpura">Tanpura</button>
-                <button class="seg-btn" data-voicing="OctaveRoot" type="button" data-i18n="drone.root">Root</button>
+                <button class="seg-btn active" data-voicing="WarmFifth" type="button" aria-pressed="true" data-i18n="drone.v5">Warm 1+5</button>
+                <button class="seg-btn" data-voicing="Tanpura" type="button" aria-pressed="false" data-i18n="drone.tanpura">Tanpura</button>
+                <button class="seg-btn" data-voicing="OctaveRoot" type="button" aria-pressed="false" data-i18n="drone.root">Root</button>
               </div>
               <div class="field" style="margin-bottom: 0;">
                 <div class="label-row">
@@ -538,7 +508,7 @@
                 <span class="loop-num">4</span> <span id="loop-lbl-4">Hear Yourself</span>
               </div>
             </div>
-            <button id="btn-toggle-inspector" class="btn btn-ghost studio-only hidden" type="button">
+            <button id="btn-toggle-inspector" class="btn btn-ghost studio-only hidden" type="button" aria-expanded="false">
               <span data-i18n="insp.btn">Studio Inspector</span> <span class="kbd">I</span>
             </button>
           </div>
@@ -596,7 +566,7 @@
             <div class="feedback-head">
               <div>
                 <div class="small-label" data-i18n="fb.kicker">COACH FEEDBACK</div>
-                <div id="fb-headline" class="fb-headline" data-i18n="fb.idle">
+                <div id="fb-headline" class="fb-headline" aria-live="polite" data-i18n="fb.idle">
                   Press Space to hear the piano chord, take a calm breath, and sing.
                 </div>
               </div>
@@ -627,7 +597,7 @@
               <div class="small-label" data-i18n="insp.title">STUDIO INSPECTOR</div>
               <div class="inspector-note" data-i18n="insp.note">Informational only · Never graded</div>
             </div>
-            <button id="btn-close-inspector" class="btn btn-ghost" type="button">✕</button>
+            <button id="btn-close-inspector" class="btn btn-ghost" type="button" aria-label="Close Studio Inspector">✕</button>
           </div>
 
           <div class="insp-card">
@@ -688,19 +658,19 @@
             </div>
           </div>
         </aside>
-      </main>
+      </div>
 
       <!-- ================================================================ -->
       <!-- VIEW 3: MIDI MELODY PHRASE LOOPER (Studio Mode)                  -->
       <!-- ================================================================ -->
-      <main id="screen-looper" class="studio-layout hidden">
+      <div id="screen-looper" class="studio-layout hidden">
         <aside class="studio-sidebar">
           <div class="sidebar-section">
             <div class="label-row" style="margin-bottom: 8px;">
               <span class="small-label" data-i18n="lp.phrases">MELODY PHRASES</span>
               <label class="link-btn" style="cursor: pointer;">
                 <span data-i18n="lp.import">+ Import .mid / .xml</span>
-                <input id="input-midi-file" type="file" accept=".mid,.midi,.musicxml,.xml" style="display: none;" />
+                <input id="input-midi-file" type="file" accept=".mid,.midi,.musicxml,.xml" class="sr-only" />
               </label>
             </div>
             <div id="looper-phrase-list" class="exercise-list"></div>
@@ -798,7 +768,7 @@
             <div class="feedback-head">
               <div>
                 <div class="small-label" data-i18n="lp.takeaway">PHRASE LOOP TAKEAWAY</div>
-                <div id="looper-fb-headline" class="fb-headline" data-i18n="lp.idle">
+                <div id="looper-fb-headline" class="fb-headline" aria-live="polite" data-i18n="lp.idle">
                   Select 2–4 bars and press Space to practice your phrase loop.
                 </div>
               </div>
@@ -815,12 +785,12 @@
             </div>
           </div>
         </section>
-      </main>
+      </div>
 
       <!-- ================================================================ -->
       <!-- VIEW 4: OFFLINE VOICE JOURNAL                                    -->
       <!-- ================================================================ -->
-      <main id="screen-journal" class="journal-layout hidden">
+      <div id="screen-journal" class="journal-layout hidden">
         <div class="journal-inner">
           <div class="journal-header">
             <div>
@@ -853,10 +823,11 @@
 
           <div id="journal-list" class="journal-list"></div>
         </div>
+      </div>
       </main>
 
       <footer class="statusbar mono">
-        <span id="status-message">Ready — connect your microphone and headphones to begin.</span>
+        <span id="status-message" aria-live="polite" data-i18n="status.ready">Ready — connect your microphone and headphones to begin.</span>
         <span id="shortcut-hint">Space Sing · M Hear Yourself · ←/→ Change Key</span>
       </footer>
     </div>

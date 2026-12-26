@@ -1,224 +1,44 @@
-import { invoke } from "@tauri-apps/api/core";
+import { safeInvoke, setApiErrorReporter } from "./api";
+import { drawCorridorCanvas, drawDroneCanvas } from "./canvas/corridor";
+import { drawMeter, drawRangeMap, midiToName } from "./canvas/helpers";
+import {
+  drawFormantPad,
+  drawHistogramCanvas,
+  drawSpectrogramCanvas,
+} from "./canvas/inspector";
 import {
   detectInitialLang,
   LANG_STORAGE_KEY,
   localizeArchetype,
   localizeExercise,
+  safeStorageGet,
+  safeStorageSet,
   tr,
   type Lang,
 } from "./i18n";
 import "./styles.css";
-
-interface AudioDeviceInfo {
-  name: string;
-  is_default: boolean;
-  is_input: boolean;
-  default_sample_rate: number;
-  channels: number;
-}
-
-interface AudioDeviceList {
-  inputs: AudioDeviceInfo[];
-  outputs: AudioDeviceInfo[];
-}
-
-interface CalibrationProfile {
-  input_device_name: string | null;
-  output_device_name: string | null;
-  sample_rate: number;
-  noise_gate_dbfs: number;
-  bleed_detected: boolean;
-  rtt_samples: number;
-  rtt_ms: number;
-  dry_monitor_allowed: boolean;
-  comfort_reverb_enabled: boolean;
-}
-
-interface NoiseFloorCalibration {
-  median_dbfs: number;
-  p95_dbfs: number;
-  recommended_gate_dbfs: number;
-}
-
-interface BleedCheckResult {
-  baseline_dbfs: number;
-  active_playback_dbfs: number;
-  bleed_delta_db: number;
-  bleed_detected: boolean;
-}
-
-interface LatencyCalibration {
-  rtt_samples: number;
-  rtt_ms: number;
-  confidence: number;
-  dry_monitor_allowed: boolean;
-  locked: boolean;
-}
-
-interface VocalProfile {
-  speaking_midi: number;
-  comfortable_low_midi: number;
-  comfortable_high_midi: number;
-  passaggio_low_midi: number;
-  passaggio_high_midi: number;
-  archetype: string;
-}
-
-interface TelemetrySnapshot {
-  sample_clock: number;
-  frequency_hz: number | null;
-  raw_midi: number | null;
-  center_midi: number | null;
-  note_name: string;
-  cents_from_nearest: number;
-  clarity: number;
-  rms_dbfs: number;
-  is_voiced: boolean;
-  in_grace_window: boolean;
-  is_vibrato_active: boolean;
-  vibrato_rate_hz: number;
-  vibrato_extent_cents: number;
-  last_scoop_cents: number | null;
-  db_per_semitone: number;
-  yelling_reflex_flagged: boolean;
-  profiler_stage: "Idle" | "Speaking" | "LowRange" | "HighRange";
-  profiler_speaking_samples: number;
-  profiler_low_samples: number;
-  profiler_high_samples: number;
-  noise_floor_result: NoiseFloorCalibration | null;
-  bleed_result: BleedCheckResult | null;
-  latency_result: LatencyCalibration | null;
-  vocal_profile: VocalProfile | null;
-  monitoring_mode: "Off" | "ComfortReverbOnly" | "DryAndReverb";
-  stream_error: string | null;
-  drone_active: boolean;
-  drone_root_midi: number;
-}
-
-interface TargetSegment {
-  start_beat: number;
-  duration_beats: number;
-  start_semitone: number;
-  end_semitone: number;
-  label: string;
-}
-
-interface ExerciseSpec {
-  id: string;
-  title: string;
-  category: "SovtGlide" | "HarmonicEar" | "CallAndResponse" | "ChromaticVocalise";
-  phonetic_prompt: string;
-  coaching_tip: string;
-  default_bpm: number;
-  context_beats: number;
-  default_breath_beats: number;
-  sing_beats: number;
-  corridor_cents: number;
-  guide_melody_default: boolean;
-  blind_mode_default: boolean;
-  segments: TargetSegment[];
-}
-
-interface ChromaticStep {
-  step_index: number;
-  root_midi: number;
-  key_name: string;
-  touches_passaggio: boolean;
-  use_v7_modulation: boolean;
-}
-
-interface PhrasePoint {
-  beat: number;
-  raw_midi: number | null;
-  center_midi: number | null;
-  clarity: number;
-  rms_dbfs: number;
-  in_grace_window: boolean;
-  is_vibrato_active: boolean;
-  vibrato_rate_hz: number;
-  vibrato_extent_cents: number;
-}
-
-interface PhraseFeedback {
-  corridor_percent: number;
-  mean_abs_cents: number;
-  smoothness_percent: number;
-  healthy_vibrato_detected: boolean;
-  avg_vibrato_rate_hz: number;
-  avg_vibrato_extent_cents: number;
-  volume_push_flagged: boolean;
-  evaluated_frames: number;
-  headline: string;
-  details: string[];
-}
-
-interface LessonStateSnapshot {
-  stage: "Idle" | "Contextualize" | "AudiateBreathe" | "Sing" | "Review";
-  exercise_id: string | null;
-  root_midi: number;
-  bpm: number;
-  context_beats: number;
-  breath_beats: number;
-  sing_beats: number;
-  elapsed_beats: number;
-  sing_beat: number;
-  breath_beat_num: number;
-  trace: PhrasePoint[];
-  feedback: PhraseFeedback | null;
-}
-
-interface InspectorSnapshot {
-  lpc_active: boolean;
-  lpc_status: string;
-  f1_hz: number | null;
-  f2_hz: number | null;
-  nearest_vowel: string | null;
-  relative_hnr_db: number;
-  vibrato_rate_hz: number;
-  vibrato_extent_cents: number;
-  cent_histogram: number[];
-  mean_bias_cents: number;
-  last_onset_timing_ms: number | null;
-  mean_onset_timing_ms: number;
-  onset_count: number;
-  spectrum_bins: number[];
-}
-
-interface ExercisePack {
-  schema_version: number;
-  id: string;
-  name: string;
-  author: string;
-  description: string;
-  exercises: ExerciseSpec[];
-}
-
-interface MelodyPhrase {
-  id: string;
-  title: string;
-  default_bpm: number;
-  beats_per_bar: number;
-  total_bars: number;
-  root_midi: number;
-  notes: { start_beat: number; duration_beats: number; midi_note: number }[];
-}
-
-interface JournalEntry {
-  id: string;
-  timestamp_unix: number;
-  exercise_id: string;
-  exercise_title: string;
-  key_name: string;
-  bpm: number;
-  corridor_percent: number;
-  smoothness_percent: number;
-  mean_abs_cents: number;
-  vibrato_rate_hz: number;
-  vibrato_extent_cents: number;
-  notes: string;
-  wav_filename: string | null;
-  duration_secs: number;
-}
+import {
+  isDroneVoicing,
+  isMonitoringMode,
+  type AppMode,
+  type AudioDeviceList,
+  type CalibrationProfile,
+  type ChromaticStep,
+  type DroneVoicing,
+  type ExercisePack,
+  type ExerciseSpec,
+  type ExperienceMode,
+  type InspectorSnapshot,
+  type JournalEntry,
+  type LessonStage,
+  type LessonStateSnapshot,
+  type MelodyPhrase,
+  type MonitoringMode,
+  type PhraseFeedback,
+  type ProfilerStage,
+  type TelemetrySnapshot,
+  type VocalProfile,
+} from "./types";
 
 const STEP_META = [
   { groupKey: "step.group.soundcheck", labelKey: "step.0", optional: false },
@@ -239,42 +59,55 @@ const GUIDED_SEQUENCE = [
 ];
 
 const TARGET_FRAMES = 20;
-const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const EXP_STORAGE_KEY = "cowssitura_experience_mode";
 
-function midiToName(midi: number): string {
-  const m = Math.round(midi);
-  const pc = ((m % 12) + 12) % 12;
-  const oct = Math.floor(m / 12) - 1;
-  return `${NOTE_NAMES[pc]}${oct}`;
+function $<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) {
+    throw new Error(`Missing required DOM element #${id}`);
+  }
+  return el as T;
 }
-
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 // Language & Experience Mode
 let currentLang: Lang = detectInitialLang();
-let experienceMode: "beginner" | "studio" =
-  localStorage.getItem(EXP_STORAGE_KEY) === "studio" ? "studio" : "beginner";
+let experienceMode: ExperienceMode =
+  safeStorageGet(EXP_STORAGE_KEY) === "studio" ? "studio" : "beginner";
 
 // App View & Setup State
-let appMode: "setup" | "studio" | "looper" | "journal" = "setup";
+let appMode: AppMode = "setup";
+let viewEpoch = 0;
 let currentStep = 0;
 let engineRunning = false;
+let startEnginePromise: Promise<boolean> | null = null;
 let activeSampleRate = 48000;
 let savedCalibration: CalibrationProfile | null = null;
 let noiseGateDbfs = -52.0;
 let dryMonitorAllowed = false;
-let currentMonitorMode: "Off" | "ComfortReverbOnly" | "DryAndReverb" = "ComfortReverbOnly";
+let currentMonitorMode: MonitoringMode = "ComfortReverbOnly";
 let latestProfile: VocalProfile | null = null;
 let lastAppliedRtt = -1;
 let lastNoiseFloorKey = "";
 let lastLatencyKey = "";
 let bleedTimerId: number | null = null;
 let looperTimerId: number | null = null;
+let auditionTimerId: number | null = null;
+let gatePersistTimer: number | null = null;
+let passaggioPersistTimer: number | null = null;
+let droneGainTimer: number | null = null;
+let transposePreviewTimer: number | null = null;
+
+// Polling / rAF scheduling (pauses completely when hidden or idle)
+let rafId: number | null = null;
 let lastPollMs = 0;
 let dirtyStaticCanvas = true;
+
+// Async request sequence tokens (prevent stale out-of-order responses)
+let selectExSeq = 0;
+let looperPreviewSeq = 0;
+
 const completedSteps = new Set<number>();
-let activeProfilerStage: "Idle" | "Speaking" | "LowRange" | "HighRange" = "Idle";
+let activeProfilerStage: ProfilerStage = "Idle";
 
 // Practice Studio State
 let exercises: ExerciseSpec[] = [];
@@ -286,7 +119,7 @@ let studioBreathBeats = 3;
 let studioGuideLevel = 0.75;
 let blindMode = false;
 let autoMirror = true;
-let lastLessonStage: LessonStateSnapshot["stage"] = "Idle";
+let lastLessonStage: LessonStage = "Idle";
 let autoMirrorTriggeredForRun = false;
 let latestFeedback: PhraseFeedback | null = null;
 let guidedActive = false;
@@ -300,7 +133,7 @@ const spectrogramHistory: number[][] = [];
 // Drone / Tanpura & Exercise Packs State
 let droneEnabled = false;
 let droneRootMidi = 48; // C3
-let droneVoicing: "WarmFifth" | "Tanpura" | "OctaveRoot" = "WarmFifth";
+let droneVoicing: DroneVoicing = "WarmFifth";
 let droneGain = 0.45;
 const dronePitchHistory: (number | null)[] = [];
 let exercisePacks: ExercisePack[] = [];
@@ -317,14 +150,70 @@ let looperContinuous = true;
 let looperActiveSpec: ExerciseSpec | null = null;
 let looperActiveRoot = 60;
 let looperRunning = false;
-let looperLastStage: LessonStateSnapshot["stage"] = "Idle";
+let looperLastStage: LessonStage = "Idle";
 let looperFeedback: PhraseFeedback | null = null;
 
 const t = (key: string, vars?: Record<string, string | number>) => tr(currentLang, key, vars);
 const isBeginner = () => experienceMode === "beginner";
 
-function setStatus(msg: string) {
+function setStatus(msg: string): void {
   $("status-message").textContent = msg;
+}
+setApiErrorReporter(setStatus);
+
+function droneVoicingLabel(v: DroneVoicing): string {
+  switch (v) {
+    case "WarmFifth":
+      return t("drone.v5");
+    case "Tanpura":
+      return t("drone.tanpura");
+    case "OctaveRoot":
+      return t("drone.root");
+  }
+}
+
+function profilesDiffer(a: VocalProfile, b: VocalProfile): boolean {
+  return (
+    Math.abs(a.speaking_midi - b.speaking_midi) > 1e-3 ||
+    Math.abs(a.comfortable_low_midi - b.comfortable_low_midi) > 1e-3 ||
+    Math.abs(a.comfortable_high_midi - b.comfortable_high_midi) > 1e-3 ||
+    Math.abs(a.passaggio_low_midi - b.passaggio_low_midi) > 1e-3 ||
+    Math.abs(a.passaggio_high_midi - b.passaggio_high_midi) > 1e-3 ||
+    a.archetype !== b.archetype
+  );
+}
+
+function markStaticCanvasDirty(): void {
+  dirtyStaticCanvas = true;
+  schedulePoll();
+}
+
+function shouldKeepPolling(): boolean {
+  if (document.hidden) return false;
+  if (engineRunning && appMode !== "journal") return true;
+  if (!engineRunning && dirtyStaticCanvas && appMode !== "journal") return true;
+  return false;
+}
+
+function schedulePoll(): void {
+  if (rafId === null && shouldKeepPolling()) {
+    rafId = requestAnimationFrame(pollLoop);
+  }
+}
+
+function stopLooperTimer(): void {
+  looperRunning = false;
+  if (looperTimerId !== null) {
+    clearTimeout(looperTimerId);
+    looperTimerId = null;
+  }
+}
+
+function cancelAuditionTimer(): void {
+  if (auditionTimerId !== null) {
+    clearTimeout(auditionTimerId);
+    auditionTimerId = null;
+  }
 }
 
 function localizeHeadline(headline: string): string {
@@ -336,7 +225,8 @@ function localizeHeadline(headline: string): string {
     "Keep airflow steady across the glide": "Mantén el flujo de aire constante al deslizar",
     "Locked into the pitch corridor": "¡Afinación bien centrada en el corredor!",
     "Solid center — listen back on Vocal Mirror": "Buen centro — escúchate en el Espejo Vocal",
-    "Pause, audiate the piano chord, and try one more take": "Haz una pausa, escucha el acorde e intenta una toma más",
+    "Pause, audiate the piano chord, and try one more take":
+      "Haz una pausa, escucha el acorde e intenta una toma más",
   };
   return map[headline] ?? headline;
 }
@@ -355,7 +245,10 @@ function localizeDetail(detail: string): string {
     return detail
       .replace("Attack note: scooped up", "Nota de ataque: deslizamiento ascendente de")
       .replace("Attack note: scooped down", "Nota de ataque: deslizamiento descendente de")
-      .replace("cents into the vowel (excluded from grace window).", "cents al entrar a la vocal (sin penalización).");
+      .replace(
+        "cents into the vowel (excluded from grace window).",
+        "cents al entrar a la vocal (sin penalización)."
+      );
   }
   if (detail.startsWith("Dynamic cue:")) {
     return "Dinámica: el volumen subió notablemente en las notas agudas — intenta aligerar el peso vocal al subir.";
@@ -363,34 +256,15 @@ function localizeDetail(detail: string): string {
   return detail;
 }
 
-function prepareCanvas(canvas: HTMLCanvasElement): {
-  ctx: CanvasRenderingContext2D;
-  w: number;
-  h: number;
-} | null {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-  const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
-  const rect = canvas.getBoundingClientRect();
-  const cssW = rect.width > 1 ? Math.round(rect.width) : canvas.width;
-  const cssH = rect.height > 1 ? Math.round(rect.height) : canvas.height;
-  const targetW = Math.round(cssW * dpr);
-  const targetH = Math.round(cssH * dpr);
-  if (canvas.width !== targetW || canvas.height !== targetH) {
-    canvas.width = targetW;
-    canvas.height = targetH;
-  }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, cssW, cssH);
-  return { ctx, w: cssW, h: cssH };
-}
-async function setLanguage(lang: Lang) {
+async function setLanguage(lang: Lang): Promise<void> {
   currentLang = lang;
-  localStorage.setItem(LANG_STORAGE_KEY, lang);
+  safeStorageSet(LANG_STORAGE_KEY, lang);
   document.documentElement.lang = lang;
 
   $("lang-en").classList.toggle("active", lang === "en");
   $("lang-es").classList.toggle("active", lang === "es");
+  $("lang-en").setAttribute("aria-pressed", String(lang === "en"));
+  $("lang-es").setAttribute("aria-pressed", String(lang === "es"));
 
   document.querySelectorAll<HTMLElement>("[data-i18n]").forEach((el) => {
     const key = el.getAttribute("data-i18n");
@@ -401,12 +275,13 @@ async function setLanguage(lang: Lang) {
     if (key) el.innerHTML = t(key);
   });
 
-  // Update dynamic status & views
   const setupBtn = $("btn-open-setup");
   setupBtn.textContent = engineRunning
     ? `${t("audio.ready")} · ${Math.round(activeSampleRate / 1000)} kHz`
     : t("audio.setup");
   $("btn-start-engine").textContent = engineRunning ? t("s1.reconnect") : t("s1.connect");
+  $("drone-pill").textContent = droneEnabled ? midiToName(droneRootMidi) : t("drone.off");
+  $("btn-drone-toggle").textContent = droneEnabled ? t("drone.stop") : t("drone.start");
 
   buildStepper();
   updateStepperUI();
@@ -418,22 +293,25 @@ async function setLanguage(lang: Lang) {
   updateGuidedUI();
   if (selectedMelody) {
     populateBarSelectors(selectedMelody.total_bars);
-    updateLooperPreview();
+    await updateLooperPreview();
   }
   if (appMode === "journal") {
     await refreshJournalUI();
   }
+  markStaticCanvasDirty();
 }
 
 // =========================================================================
 // BEGINNER / STUDIO EXPERIENCE MODE
 // =========================================================================
-async function setExperienceMode(mode: "beginner" | "studio") {
+async function setExperienceMode(mode: ExperienceMode): Promise<void> {
   experienceMode = mode;
-  localStorage.setItem(EXP_STORAGE_KEY, mode);
+  safeStorageSet(EXP_STORAGE_KEY, mode);
 
   $("exp-beginner").classList.toggle("active", mode === "beginner");
   $("exp-studio").classList.toggle("active", mode === "studio");
+  $("exp-beginner").setAttribute("aria-pressed", String(mode === "beginner"));
+  $("exp-studio").setAttribute("aria-pressed", String(mode === "studio"));
 
   document.querySelectorAll<HTMLElement>(".studio-only").forEach((el) => {
     el.classList.toggle("hidden", mode === "beginner");
@@ -456,8 +334,12 @@ async function setExperienceMode(mode: "beginner" | "studio") {
   $("loop-lbl-3").textContent = mode === "beginner" ? t("loop.b.3") : t("loop.s.3");
   $("loop-lbl-4").textContent = mode === "beginner" ? t("loop.b.4") : t("loop.s.4");
 
-  $("btn-studio-play").innerHTML = `${mode === "beginner" ? t("tr.playB") : t("tr.playS")} <span class="kbd">Space</span>`;
-  $("btn-studio-mirror").innerHTML = `${mode === "beginner" ? t("tr.mirrorB") : t("tr.mirrorS")} <span class="kbd">M</span>`;
+  $("btn-studio-play").innerHTML = `${
+    mode === "beginner" ? t("tr.playB") : t("tr.playS")
+  } <span class="kbd">Space</span>`;
+  $("btn-studio-mirror").innerHTML = `${
+    mode === "beginner" ? t("tr.mirrorB") : t("tr.mirrorS")
+  } <span class="kbd">M</span>`;
   $("btn-key-prev").textContent = mode === "beginner" ? t("tr.prevB") : t("tr.prevS");
   $("btn-key-next").textContent = mode === "beginner" ? t("tr.nextB") : t("tr.nextS");
   $("lbl-auto-mirror").textContent =
@@ -473,7 +355,7 @@ async function setExperienceMode(mode: "beginner" | "studio") {
   updateShortcutHint();
 }
 
-function updateShortcutHint() {
+function updateShortcutHint(): void {
   if (currentLang === "es") {
     if (appMode === "setup") {
       $("shortcut-hint").textContent = "← / → Navegar · Espacio Piano · M Repetir Voz";
@@ -504,46 +386,53 @@ function updateShortcutHint() {
 // =========================================================================
 // WORKSPACE VIEW SWITCHING
 // =========================================================================
-async function setAppMode(mode: "setup" | "studio" | "looper" | "journal") {
-  if (appMode !== mode && engineRunning && (appMode === "studio" || appMode === "looper")) {
-    looperRunning = false;
-    if (looperTimerId !== null) {
-      clearTimeout(looperTimerId);
-      looperTimerId = null;
-    }
-    await invoke("stop_exercise_step");
-  }
+async function setAppMode(mode: AppMode): Promise<void> {
+  const prevMode = appMode;
+  cancelAuditionTimer();
   if (bleedTimerId !== null) {
     clearTimeout(bleedTimerId);
     bleedTimerId = null;
   }
 
-  appMode = mode;
-  dirtyStaticCanvas = true;
-  $("mode-studio").classList.toggle("active", mode === "studio");
-  $("mode-looper").classList.toggle("active", mode === "looper");
-  $("mode-journal").classList.toggle("active", mode === "journal");
+  try {
+    if (prevMode !== mode && engineRunning && (prevMode === "studio" || prevMode === "looper")) {
+      stopLooperTimer();
+      await safeInvoke("stop_exercise_step", undefined, { silent: true });
+    }
+  } finally {
+    viewEpoch += 1;
+    appMode = mode;
 
-  $("screen-setup").classList.toggle("hidden", mode !== "setup");
-  $("screen-studio").classList.toggle("hidden", mode !== "studio");
-  $("screen-looper").classList.toggle("hidden", mode !== "looper");
-  $("screen-journal").classList.toggle("hidden", mode !== "journal");
-  $("step-stepper").classList.toggle("hidden", mode !== "setup");
+    $("mode-studio").classList.toggle("active", mode === "studio");
+    $("mode-looper").classList.toggle("active", mode === "looper");
+    $("mode-journal").classList.toggle("active", mode === "journal");
+    $("mode-studio").setAttribute("aria-current", mode === "studio" ? "page" : "false");
+    $("mode-looper").setAttribute("aria-current", mode === "looper" ? "page" : "false");
+    $("mode-journal").setAttribute("aria-current", mode === "journal" ? "page" : "false");
 
-  updateQuickConnectBanner();
-  updateShortcutHint();
+    $("screen-setup").classList.toggle("hidden", mode !== "setup");
+    $("screen-studio").classList.toggle("hidden", mode !== "studio");
+    $("screen-looper").classList.toggle("hidden", mode !== "looper");
+    $("screen-journal").classList.toggle("hidden", mode !== "journal");
+    $("step-stepper").classList.toggle("hidden", mode !== "setup");
+
+    updateQuickConnectBanner();
+    updateShortcutHint();
+    markStaticCanvasDirty();
+  }
 
   if (mode === "studio") {
     if (exercises.length === 0) await loadExercises();
     else if (selectedExercise) await refreshChromaticPlan(selectedExercise);
   } else if (mode === "looper") {
     if (melodyPhrases.length === 0) await loadMelodyPhrases();
+    else markStaticCanvasDirty();
   } else if (mode === "journal") {
     await refreshJournalUI();
   }
 }
 
-function updateQuickConnectBanner() {
+function updateQuickConnectBanner(): void {
   const banner = $("quick-connect-banner");
   const show = appMode === "studio" && !engineRunning;
   banner.classList.toggle("hidden", !show);
@@ -557,7 +446,7 @@ function updateQuickConnectBanner() {
 // =========================================================================
 // SETUP WIZARD (8 STEPS)
 // =========================================================================
-function buildStepper() {
+function buildStepper(): void {
   const host = $("step-stepper");
   host.innerHTML = "";
   STEP_META.forEach((s, idx) => {
@@ -572,21 +461,26 @@ function buildStepper() {
     btn.textContent = t(s.labelKey);
     btn.dataset.idx = String(idx);
     btn.addEventListener("click", () => {
-      if (idx === 0 || engineRunning) goToStep(idx);
+      if (idx === 0 || engineRunning) void goToStep(idx);
     });
     host.appendChild(btn);
   });
 }
 
-function updateStepperUI() {
+function updateStepperUI(): void {
   document.querySelectorAll<HTMLButtonElement>("#step-stepper .step-dot").forEach((btn) => {
     const idx = Number(btn.dataset.idx);
-    btn.classList.toggle("active", idx === currentStep);
-    btn.classList.toggle("done", idx !== currentStep && completedSteps.has(idx));
+    const active = idx === currentStep;
+    btn.classList.toggle("active", active);
+    btn.classList.toggle("done", !active && completedSteps.has(idx));
+    btn.setAttribute("aria-current", active ? "step" : "false");
   });
 
   const def = STEP_META[currentStep];
-  $("step-kicker").textContent = `${t(def.groupKey)} · ${t("step.of", { n: currentStep + 1, total: STEP_META.length })}`;
+  $("step-kicker").textContent = `${t(def.groupKey)} · ${t("step.of", {
+    n: currentStep + 1,
+    total: STEP_META.length,
+  })}`;
   document.querySelectorAll<HTMLElement>(".step-pane").forEach((pane) => {
     pane.classList.toggle("active", Number(pane.dataset.step) === currentStep);
   });
@@ -605,433 +499,174 @@ function updateStepperUI() {
   }
 }
 
-async function goToStep(stepIdx: number) {
+async function goToStep(stepIdx: number): Promise<void> {
   const clamped = Math.max(0, Math.min(STEP_META.length - 1, stepIdx));
+  cancelAuditionTimer();
   if (bleedTimerId !== null) {
     clearTimeout(bleedTimerId);
     bleedTimerId = null;
   }
   if (engineRunning && activeProfilerStage !== "Idle") {
-    await invoke("set_profiler_stage", { stage: "Idle" });
+    await safeInvoke("set_profiler_stage", { stage: "Idle" });
     activeProfilerStage = "Idle";
   }
   currentStep = clamped;
   updateStepperUI();
+  markStaticCanvasDirty();
 
   if (currentStep === 7 && engineRunning) {
-    await invoke("finalize_profiler");
+    await safeInvoke("finalize_profiler");
   }
 }
 
-async function refreshDevices() {
-  try {
-    const list = await invoke<AudioDeviceList>("list_devices");
-    const inSel = $<HTMLSelectElement>("select-input");
-    const outSel = $<HTMLSelectElement>("select-output");
-    inSel.innerHTML = "";
-    outSel.innerHTML = "";
+async function refreshDevices(): Promise<void> {
+  const res = await safeInvoke<AudioDeviceList>("list_devices");
+  if (!res.ok) return;
+  const list = res.data;
+  const inSel = $<HTMLSelectElement>("select-input");
+  const outSel = $<HTMLSelectElement>("select-output");
+  inSel.innerHTML = "";
+  outSel.innerHTML = "";
 
-    const preferredIn = savedCalibration?.input_device_name ?? null;
-    const preferredOut = savedCalibration?.output_device_name ?? null;
+  const preferredIn = savedCalibration?.input_device_name ?? null;
+  const preferredOut = savedCalibration?.output_device_name ?? null;
+  const defSuffix = t("s1.defaultSuffix");
 
-    for (const dev of list.inputs) {
-      const opt = document.createElement("option");
-      opt.value = dev.name;
-      opt.textContent = `${dev.name}${dev.is_default ? " (Default)" : ""}`;
-      if (preferredIn ? dev.name === preferredIn : dev.is_default) opt.selected = true;
-      inSel.appendChild(opt);
-    }
-    for (const dev of list.outputs) {
-      const opt = document.createElement("option");
-      opt.value = dev.name;
-      opt.textContent = `${dev.name}${dev.is_default ? " (Default)" : ""}`;
-      if (preferredOut ? dev.name === preferredOut : dev.is_default) opt.selected = true;
-      outSel.appendChild(opt);
-    }
-  } catch (err) {
-    setStatus(`${err}`);
+  for (const dev of list.inputs) {
+    const opt = document.createElement("option");
+    opt.value = dev.name;
+    opt.textContent = `${dev.name}${dev.is_default ? defSuffix : ""}`;
+    if (preferredIn ? dev.name === preferredIn : dev.is_default) opt.selected = true;
+    inSel.appendChild(opt);
+  }
+  for (const dev of list.outputs) {
+    const opt = document.createElement("option");
+    opt.value = dev.name;
+    opt.textContent = `${dev.name}${dev.is_default ? defSuffix : ""}`;
+    if (preferredOut ? dev.name === preferredOut : dev.is_default) opt.selected = true;
+    outSel.appendChild(opt);
   }
 }
 
-async function startEngine(playWelcomeChord = true) {
-  const inputDevice =
-    $<HTMLSelectElement>("select-input").value || savedCalibration?.input_device_name || null;
-  const outputDevice =
-    $<HTMLSelectElement>("select-output").value || savedCalibration?.output_device_name || null;
-  try {
-    const sr = await invoke<number>("start_engine", {
+async function startEngine(playWelcomeChord = true): Promise<boolean> {
+  if (startEnginePromise) {
+    return startEnginePromise;
+  }
+
+  const startBtn = $<HTMLButtonElement>("btn-start-engine");
+  const qcBtn = $<HTMLButtonElement>("btn-quick-connect");
+  startBtn.disabled = true;
+  qcBtn.disabled = true;
+
+  startEnginePromise = (async () => {
+    const inputDevice =
+      $<HTMLSelectElement>("select-input").value || savedCalibration?.input_device_name || null;
+    const outputDevice =
+      $<HTMLSelectElement>("select-output").value || savedCalibration?.output_device_name || null;
+
+    const res = await safeInvoke<number>("start_engine", {
       inputDevice,
       outputDevice,
       noiseGateDbfs,
     });
+    if (!res.ok) {
+      engineRunning = false;
+      return false;
+    }
+
     engineRunning = true;
-    activeSampleRate = sr;
+    activeSampleRate = res.data;
     completedSteps.add(0);
 
     $("disconnect-banner").classList.add("hidden");
     const pill = $("btn-open-setup");
-    pill.textContent = `${t("audio.ready")} · ${Math.round(sr / 1000)} kHz`;
+    pill.textContent = `${t("audio.ready")} · ${Math.round(res.data / 1000)} kHz`;
     pill.className = "pill pill-btn pill-live";
 
     $("step1-meter-box").classList.remove("hidden");
-    $("btn-start-engine").textContent = t("s1.reconnect");
+    startBtn.textContent = t("s1.reconnect");
     updateStepperUI();
     updateQuickConnectBanner();
+    schedulePoll();
 
+    // Isolated so chord playback failure never marks the running engine as stopped.
     if (playWelcomeChord) {
-      await invoke("play_i_chord", { rootMidi: 60, durationBeats: 2.0, bpm: 92.0 });
+      await safeInvoke(
+        "play_i_chord",
+        { rootMidi: 60, durationBeats: 2.0, bpm: 92.0 },
+        { silent: true }
+      );
     }
-  } catch (err) {
-    engineRunning = false;
-    setStatus(`${err}`);
-  }
+    return true;
+  })().finally(() => {
+    startEnginePromise = null;
+    startBtn.disabled = false;
+    qcBtn.disabled = false;
+  });
+
+  return startEnginePromise;
 }
 
-function updateMonitorButtons() {
+function updateMonitorButtons(): void {
   $<HTMLButtonElement>("btn-mode-dry").disabled = !dryMonitorAllowed;
   document.querySelectorAll("#monitor-mode-group .seg-btn").forEach((el) => {
-    el.classList.toggle("active", el.getAttribute("data-mode") === currentMonitorMode);
+    const active = el.getAttribute("data-mode") === currentMonitorMode;
+    el.classList.toggle("active", active);
+    el.setAttribute("aria-pressed", String(active));
   });
   $("monitor-safety-tag").textContent = dryMonitorAllowed ? t("s4.lowLat") : t("s4.safeMode");
 }
 
-async function setMonitoringMode(mode: "Off" | "ComfortReverbOnly" | "DryAndReverb") {
+async function setMonitoringMode(mode: MonitoringMode): Promise<void> {
   if (!engineRunning) return;
-  const actual = await invoke<"Off" | "ComfortReverbOnly" | "DryAndReverb">(
-    "set_monitoring_mode",
-    { mode }
-  );
-  currentMonitorMode = actual;
-  updateMonitorButtons();
-}
-
-function drawMeter(canvasId: string, rmsDbfs: number, isVoiced: boolean, showGate: boolean) {
-  const prep = prepareCanvas($<HTMLCanvasElement>(canvasId));
-  if (!prep) return;
-  const { ctx, w, h } = prep;
-
-  const minDb = -72;
-  const norm = Math.max(0, Math.min(1, (rmsDbfs - minDb) / -minDb));
-  const gateNorm = Math.max(0, Math.min(1, (noiseGateDbfs - minDb) / -minDb));
-
-  const grad = ctx.createLinearGradient(0, 0, w, 0);
-  grad.addColorStop(0, isVoiced ? "#0284c7" : "#334155");
-  grad.addColorStop(0.75, isVoiced ? "#34d399" : "#475569");
-  grad.addColorStop(0.92, "#f59e0b");
-  grad.addColorStop(1, "#f87171");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 5, norm * w, h - 10);
-
-  if (showGate) {
-    const gx = gateNorm * w;
-    ctx.strokeStyle = "#f59e0b";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(gx, 1);
-    ctx.lineTo(gx, h - 1);
-    ctx.stroke();
+  const res = await safeInvoke<MonitoringMode>("set_monitoring_mode", { mode });
+  if (res.ok) {
+    currentMonitorMode = res.data;
+    updateMonitorButtons();
   }
 }
 
-function drawRangeMap(profile: VocalProfile | null, liveCenterMidi: number | null) {
-  const prep = prepareCanvas($<HTMLCanvasElement>("range-map-canvas"));
-  if (!prep) return;
-  const { ctx, w, h } = prep;
-
-  const minMidi = 36;
-  const maxMidi = 88;
-  const xFor = (m: number) => ((m - minMidi) / (maxMidi - minMidi)) * (w - 32) + 16;
-
-  ctx.font = "11px monospace";
-  ctx.textAlign = "center";
-  for (let m = 36; m <= 84; m += 12) {
-    const x = xFor(m);
-    ctx.strokeStyle = "#1f2735";
-    ctx.beginPath();
-    ctx.moveTo(x, 14);
-    ctx.lineTo(x, h - 24);
-    ctx.stroke();
-    ctx.fillStyle = "#64748b";
-    ctx.fillText(midiToName(m), x, h - 8);
-  }
-
-  if (profile) {
-    const lowX = xFor(profile.comfortable_low_midi);
-    const highX = xFor(profile.comfortable_high_midi);
-    const passLowX = xFor(profile.passaggio_low_midi);
-    const passHighX = xFor(profile.passaggio_high_midi);
-    const speakX = xFor(profile.speaking_midi);
-
-    ctx.fillStyle = "rgba(56, 189, 248, 0.22)";
-    ctx.fillRect(lowX, 34, Math.max(6, highX - lowX), 52);
-    ctx.strokeStyle = "#38bdf8";
-    ctx.strokeRect(lowX, 34, Math.max(6, highX - lowX), 52);
-
-    ctx.fillStyle = "rgba(245, 158, 11, 0.28)";
-    ctx.fillRect(passLowX, 26, Math.max(6, passHighX - passLowX), 68);
-    ctx.strokeStyle = "#f59e0b";
-    ctx.strokeRect(passLowX, 26, Math.max(6, passHighX - passLowX), 68);
-
-    ctx.strokeStyle = "#34d399";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(speakX, 20);
-    ctx.lineTo(speakX, 100);
-    ctx.stroke();
-    ctx.fillStyle = "#34d399";
-    ctx.fillText(currentLang === "es" ? "HABLA" : "SPEAK", speakX, 15);
-  } else {
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "13px sans-serif";
-    ctx.fillText(t("s8.emptyMap"), w / 2, h / 2);
-  }
-
-  if (liveCenterMidi !== null && liveCenterMidi >= minMidi && liveCenterMidi <= maxMidi) {
-    ctx.fillStyle = "#e6ebf2";
-    ctx.beginPath();
-    ctx.arc(xFor(liveCenterMidi), 60, 5, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
-function renderProfileSummary(p: VocalProfile) {
+function renderProfileSummary(p: VocalProfile): void {
   completedSteps.add(7);
   $("prof-archetype").textContent = localizeArchetype(currentLang, p.archetype);
   $("stat-speaking").textContent = midiToName(p.speaking_midi);
-  $("stat-range").textContent = `${midiToName(p.comfortable_low_midi)} – ${midiToName(p.comfortable_high_midi)}`;
-  $("stat-bridge").textContent = `${midiToName(p.passaggio_low_midi)} – ${midiToName(p.passaggio_high_midi)}`;
+  $("stat-range").textContent = `${midiToName(p.comfortable_low_midi)} – ${midiToName(
+    p.comfortable_high_midi
+  )}`;
+  $("stat-bridge").textContent = `${midiToName(p.passaggio_low_midi)} – ${midiToName(
+    p.passaggio_high_midi
+  )}`;
   $<HTMLInputElement>("slider-pass-low").value = p.passaggio_low_midi.toFixed(1);
   $<HTMLInputElement>("slider-pass-high").value = p.passaggio_high_midi.toFixed(1);
   $("pass-low-val").textContent = midiToName(p.passaggio_low_midi);
   $("pass-high-val").textContent = midiToName(p.passaggio_high_midi);
   updateStepperUI();
+  markStaticCanvasDirty();
 }
 
-async function toggleProfilerStage(stage: "Speaking" | "LowRange" | "HighRange") {
+async function toggleProfilerStage(stage: "Speaking" | "LowRange" | "HighRange"): Promise<void> {
   if (!engineRunning) return;
-  const next = activeProfilerStage === stage ? "Idle" : stage;
-  activeProfilerStage = next;
-  await invoke("set_profiler_stage", { stage: next });
+  const next: ProfilerStage = activeProfilerStage === stage ? "Idle" : stage;
+  const res = await safeInvoke("set_profiler_stage", { stage: next });
+  if (res.ok) {
+    activeProfilerStage = next;
+    updateProfilerButtons();
+  }
 }
 
-function updateProfilerButtons() {
-  const sBtn = $("btn-prof-speaking");
-  sBtn.textContent = activeProfilerStage === "Speaking" ? t("prof.pause") : t("s5.btn");
-  sBtn.classList.toggle("btn-recording", activeProfilerStage === "Speaking");
-
-  const lBtn = $("btn-prof-low");
-  lBtn.textContent = activeProfilerStage === "LowRange" ? t("prof.pause") : t("s6.btn");
-  lBtn.classList.toggle("btn-recording", activeProfilerStage === "LowRange");
-
-  const hBtn = $("btn-prof-high");
-  hBtn.textContent = activeProfilerStage === "HighRange" ? t("prof.pause") : t("s7.btn");
-  hBtn.classList.toggle("btn-recording", activeProfilerStage === "HighRange");
-}
-
-// =========================================================================
-// SHARED WIDE-CORRIDOR PITCH CANVAS
-// =========================================================================
-function drawCorridorCanvas(
-  canvasId: string,
-  spec: ExerciseSpec | null,
-  root: number,
-  lesson: LessonStateSnapshot,
-  liveCenterMidi: number | null,
-  hideTraceNow: boolean
-) {
-  if (!spec) return;
-  const prep = prepareCanvas($<HTMLCanvasElement>(canvasId));
-  if (!prep) return;
-  const { ctx, w, h } = prep;
-
-  const totalBeats = Math.max(1, spec.sing_beats);
-
-  let segLo = 0;
-  let segHi = 7;
-  for (const s of spec.segments) {
-    segLo = Math.min(segLo, s.start_semitone, s.end_semitone);
-    segHi = Math.max(segHi, s.start_semitone, s.end_semitone);
-  }
-  const minMidi = Math.floor(root + segLo - 2.5);
-  const maxMidi = Math.ceil(root + segHi + 2.5);
-
-  const padL = 48;
-  const padR = 18;
-  const padT = 20;
-  const padB = 26;
-  const plotW = w - padL - padR;
-  const plotH = h - padT - padB;
-
-  const xForBeat = (b: number) => padL + (b / totalBeats) * plotW;
-  const yForMidi = (m: number) => padT + ((maxMidi - m) / (maxMidi - minMidi)) * plotH;
-
-  if (latestProfile) {
-    const pyTop = yForMidi(Math.min(maxMidi, latestProfile.passaggio_high_midi));
-    const pyBot = yForMidi(Math.max(minMidi, latestProfile.passaggio_low_midi));
-    if (pyBot > pyTop) {
-      ctx.fillStyle = "rgba(245, 158, 11, 0.065)";
-      ctx.fillRect(padL, pyTop, plotW, pyBot - pyTop);
-    }
-  }
-
-  ctx.font = "10.5px monospace";
-  ctx.textAlign = "right";
-  ctx.textBaseline = "middle";
-  for (let m = Math.ceil(minMidi); m <= Math.floor(maxMidi); m++) {
-    const y = yForMidi(m);
-    const isRoot = (m - root) % 12 === 0;
-    ctx.strokeStyle = isRoot ? "#253245" : "#151b24";
-    ctx.lineWidth = isRoot ? 1.2 : 1;
-    ctx.beginPath();
-    ctx.moveTo(padL, y);
-    ctx.lineTo(w - padR, y);
-    ctx.stroke();
-
-    ctx.fillStyle = isRoot ? "#94a3b8" : "#4b586e";
-    ctx.fillText(midiToName(m), padL - 8, y);
-  }
-
-  ctx.textAlign = "center";
-  ctx.textBaseline = "top";
-  for (let b = 0; b <= Math.ceil(totalBeats); b++) {
-    const x = xForBeat(b);
-    const isBar = b % 4 === 0;
-    ctx.strokeStyle = isBar ? "#243041" : "#151c26";
-    ctx.lineWidth = isBar ? 1.2 : 1;
-    ctx.beginPath();
-    ctx.moveTo(x, padT);
-    ctx.lineTo(x, h - padB);
-    ctx.stroke();
-    if (totalBeats <= 10 || b % 2 === 0) {
-      ctx.fillStyle = isBar ? "#94a3b8" : "#4b586e";
-      ctx.fillText(`${b + 1}`, x, h - padB + 7);
-    }
-  }
-
-  const isSingingThis = lesson.stage === "Sing" && lesson.exercise_id === spec.id;
-  const halfSemi = spec.corridor_cents / 100.0;
-
-  for (const seg of spec.segments) {
-    const x0 = xForBeat(seg.start_beat);
-    const x1 = xForBeat(seg.start_beat + seg.duration_beats);
-    const m0 = root + seg.start_semitone;
-    const m1 = root + seg.end_semitone;
-    const isActive =
-      isSingingThis &&
-      lesson.sing_beat >= seg.start_beat &&
-      lesson.sing_beat <= seg.start_beat + seg.duration_beats;
-
-    ctx.beginPath();
-    ctx.moveTo(x0, yForMidi(m0 + halfSemi));
-    ctx.lineTo(x1, yForMidi(m1 + halfSemi));
-    ctx.lineTo(x1, yForMidi(m1 - halfSemi));
-    ctx.lineTo(x0, yForMidi(m0 - halfSemi));
-    ctx.closePath();
-
-    ctx.fillStyle = isActive ? "rgba(56, 189, 248, 0.32)" : "rgba(56, 189, 248, 0.14)";
-    ctx.fill();
-    ctx.strokeStyle = isActive ? "#7dd3fc" : "rgba(56, 189, 248, 0.45)";
-    ctx.lineWidth = isActive ? 2.2 : 1.4;
-    ctx.stroke();
-
-    ctx.strokeStyle = isActive ? "rgba(186, 230, 253, 0.55)" : "rgba(56, 189, 248, 0.22)";
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.moveTo(x0, yForMidi(m0));
-    ctx.lineTo(x1, yForMidi(m1));
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.fillStyle = isActive ? "#ffffff" : "#bae6fd";
-    ctx.font = isActive ? "bold 11.5px sans-serif" : "11px sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    if (x1 - x0 > 24) {
-      ctx.fillText(seg.label, (x0 + x1) * 0.5, (yForMidi(m0) + yForMidi(m1)) * 0.5);
-    }
-  }
-
-  if (!hideTraceNow && lesson.trace.length > 0 && lesson.exercise_id === spec.id) {
-    ctx.lineWidth = 3.1;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    let prevX: number | null = null;
-    let prevY: number | null = null;
-
-    for (const pt of lesson.trace) {
-      const m = pt.center_midi ?? pt.raw_midi;
-      if (m === null || m < minMidi - 1 || m > maxMidi + 1) {
-        prevX = null;
-        prevY = null;
-        continue;
-      }
-      const x = xForBeat(pt.beat);
-      const y = yForMidi(m);
-
-      let stroke = "#34d399";
-      if (pt.in_grace_window) {
-        stroke = "#7dd3fc";
-      } else {
-        const seg = spec.segments.find(
-          (s) => pt.beat >= s.start_beat && pt.beat <= s.start_beat + s.duration_beats
-        );
-        if (seg) {
-          const frac = seg.duration_beats > 0 ? (pt.beat - seg.start_beat) / seg.duration_beats : 0;
-          const target = root + seg.start_semitone + (seg.end_semitone - seg.start_semitone) * frac;
-          if (Math.abs((m - target) * 100) > spec.corridor_cents) stroke = "#f59e0b";
-        }
-      }
-
-      if (prevX !== null && prevY !== null && Math.abs(x - prevX) < 35) {
-        ctx.strokeStyle = stroke;
-        ctx.beginPath();
-        ctx.moveTo(prevX, prevY);
-        ctx.lineTo(x, y);
-        ctx.stroke();
-      }
-      prevX = x;
-      prevY = y;
-    }
-  }
-
-  if (isSingingThis) {
-    const px = xForBeat(Math.max(0, Math.min(totalBeats, lesson.sing_beat)));
-    ctx.strokeStyle = "#e2e8f0";
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.moveTo(px, padT);
-    ctx.lineTo(px, h - padB);
-    ctx.stroke();
-
-    if (!hideTraceNow && liveCenterMidi !== null) {
-      if (liveCenterMidi >= minMidi && liveCenterMidi <= maxMidi) {
-        ctx.fillStyle = "#34d399";
-        ctx.beginPath();
-        ctx.arc(px, yForMidi(liveCenterMidi), 5.5, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        const tooLow = liveCenterMidi < minMidi;
-        const label = tooLow ? t("canvas.higher") : t("canvas.lower");
-        const pillW = 128;
-        const pillH = 22;
-        const clampedX = Math.max(padL + 6, Math.min(w - padR - pillW - 4, px - pillW / 2));
-        const pillY = tooLow ? h - padB - pillH - 6 : padT + 4;
-
-        ctx.fillStyle = "rgba(245, 158, 11, 0.22)";
-        ctx.strokeStyle = "#f59e0b";
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.roundRect(clampedX, pillY, pillW, pillH, 11);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = "#fef3c7";
-        ctx.font = "bold 11px sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(label, clampedX + pillW / 2, pillY + pillH / 2);
-      }
-    }
+function updateProfilerButtons(): void {
+  const specs: [string, ProfilerStage, string][] = [
+    ["btn-prof-speaking", "Speaking", "s5.btn"],
+    ["btn-prof-low", "LowRange", "s6.btn"],
+    ["btn-prof-high", "HighRange", "s7.btn"],
+  ];
+  for (const [id, stage, idleKey] of specs) {
+    const btn = $(id);
+    const active = activeProfilerStage === stage;
+    const nextText = active ? t("prof.pause") : t(idleKey);
+    if (btn.textContent !== nextText) btn.textContent = nextText;
+    btn.classList.toggle("btn-recording", active);
+    btn.setAttribute("aria-pressed", String(active));
   }
 }
 
@@ -1049,19 +684,44 @@ function exCopy(ex: ExerciseSpec) {
   );
 }
 
-async function loadExercises() {
-  const [builtins, packs] = await Promise.all([
-    invoke<ExerciseSpec[]>("list_exercises"),
-    invoke<ExercisePack[]>("list_exercise_packs").catch(() => [] as ExercisePack[]),
+async function loadExercises(): Promise<void> {
+  const [builtinsRes, packsRes] = await Promise.all([
+    safeInvoke<ExerciseSpec[]>("list_exercises"),
+    safeInvoke<ExercisePack[]>("list_exercise_packs", undefined, { silent: true }),
   ]);
-  exercises = builtins;
-  exercisePacks = packs;
+  if (!builtinsRes.ok) return;
+  exercises = builtinsRes.data;
+  exercisePacks = packsRes.ok ? packsRes.data : [];
   renderExerciseSidebar();
   const initial = exercises.find((e) => e.id === "sovt-5-siren") || exercises[0];
   if (initial) await selectExercise(initial);
 }
 
-function renderExerciseSidebar() {
+function createExerciseButton(ex: ExerciseSpec, title: string, phonetic: string): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  const active = selectedExercise?.id === ex.id;
+  btn.className = `ex-item ${active ? "active" : ""}`;
+  btn.dataset.exId = ex.id;
+  btn.setAttribute("aria-pressed", String(active));
+
+  const titleSpan = document.createElement("span");
+  titleSpan.className = "ex-item-title";
+  titleSpan.textContent = title;
+  const subSpan = document.createElement("span");
+  subSpan.className = "ex-item-sub";
+  subSpan.textContent = phonetic;
+  btn.appendChild(titleSpan);
+  btn.appendChild(subSpan);
+  btn.addEventListener("click", () => {
+    guidedActive = false;
+    updateGuidedUI();
+    void selectExercise(ex);
+  });
+  return btn;
+}
+
+function renderExerciseSidebar(): void {
   const container = $("exercise-list");
   container.innerHTML = "";
 
@@ -1090,24 +750,7 @@ function renderExerciseSidebar() {
 
     for (const ex of items) {
       const copy = exCopy(ex);
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `ex-item ${selectedExercise?.id === ex.id ? "active" : ""}`;
-      btn.dataset.exId = ex.id;
-      const titleSpan = document.createElement("span");
-      titleSpan.className = "ex-item-title";
-      titleSpan.textContent = copy.title;
-      const subSpan = document.createElement("span");
-      subSpan.className = "ex-item-sub";
-      subSpan.textContent = copy.phonetic;
-      btn.appendChild(titleSpan);
-      btn.appendChild(subSpan);
-      btn.addEventListener("click", () => {
-        guidedActive = false;
-        updateGuidedUI();
-        selectExercise(ex);
-      });
-      container.appendChild(btn);
+      container.appendChild(createExerciseButton(ex, copy.title, copy.phonetic));
     }
   }
 
@@ -1122,40 +765,24 @@ function renderExerciseSidebar() {
       delBtn.type = "button";
       delBtn.className = "ex-del-btn";
       delBtn.title = t("pack.delete");
+      delBtn.setAttribute("aria-label", `${t("pack.delete")}: ${pack.name}`);
       delBtn.textContent = "✕";
       delBtn.addEventListener("click", async () => {
-        await invoke("delete_exercise_pack", { packId: pack.id });
-        await loadExercises();
+        const delRes = await safeInvoke("delete_exercise_pack", { packId: pack.id });
+        if (delRes.ok) await loadExercises();
       });
       hdrRow.appendChild(h);
       hdrRow.appendChild(delBtn);
       container.appendChild(hdrRow);
 
       for (const ex of pack.exercises) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = `ex-item ${selectedExercise?.id === ex.id ? "active" : ""}`;
-        btn.dataset.exId = ex.id;
-        const titleSpan = document.createElement("span");
-        titleSpan.className = "ex-item-title";
-        titleSpan.textContent = ex.title;
-        const subSpan = document.createElement("span");
-        subSpan.className = "ex-item-sub";
-        subSpan.textContent = ex.phonetic_prompt;
-        btn.appendChild(titleSpan);
-        btn.appendChild(subSpan);
-        btn.addEventListener("click", () => {
-          guidedActive = false;
-          updateGuidedUI();
-          selectExercise(ex);
-        });
-        container.appendChild(btn);
+        container.appendChild(createExerciseButton(ex, ex.title, ex.phonetic_prompt));
       }
     }
   }
 }
 
-function updateGuidedUI() {
+function updateGuidedUI(): void {
   const nextBtn = $("btn-guided-next");
   if (!guidedActive) {
     nextBtn.classList.add("hidden");
@@ -1177,10 +804,10 @@ function updateGuidedUI() {
   }
 }
 
-async function startGuidedSession() {
+async function startGuidedSession(): Promise<void> {
   if (!engineRunning) {
-    await startEngine(false);
-    if (!engineRunning) return;
+    const ok = await startEngine(false);
+    if (!ok) return;
   }
   guidedActive = true;
   guidedIdx = 0;
@@ -1192,7 +819,7 @@ async function startGuidedSession() {
   }
 }
 
-async function advanceGuidedExercise() {
+async function advanceGuidedExercise(): Promise<void> {
   if (guidedIdx + 1 >= GUIDED_SEQUENCE.length) {
     guidedActive = false;
     updateGuidedUI();
@@ -1208,8 +835,10 @@ async function advanceGuidedExercise() {
   }
 }
 
-async function selectExercise(ex: ExerciseSpec) {
+async function selectExercise(ex: ExerciseSpec): Promise<void> {
+  const mySeq = ++selectExSeq;
   selectedExercise = ex;
+  spectrogramHistory.length = 0;
   studioBpm = Math.round(ex.default_bpm);
   studioBreathBeats = ex.default_breath_beats;
   blindMode = isBeginner() ? false : ex.blind_mode_default;
@@ -1222,25 +851,36 @@ async function selectExercise(ex: ExerciseSpec) {
   $<HTMLInputElement>("toggle-blind").checked = blindMode;
 
   document.querySelectorAll("#breath-seg .mini-seg-btn").forEach((b) => {
-    b.classList.toggle("active", Number(b.getAttribute("data-beats")) === studioBreathBeats);
+    const active = Number(b.getAttribute("data-beats")) === studioBreathBeats;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
   });
   document.querySelectorAll("#exercise-list .ex-item").forEach((el) => {
-    el.classList.toggle("active", el.getAttribute("data-ex-id") === ex.id);
+    const active = el.getAttribute("data-ex-id") === ex.id;
+    el.classList.toggle("active", active);
+    el.setAttribute("aria-pressed", String(active));
   });
 
-  await refreshChromaticPlan(ex);
+  await refreshChromaticPlan(ex, mySeq);
+  if (mySeq !== selectExSeq) return;
   resetFeedbackUI();
-  dirtyStaticCanvas = true;
-  if (engineRunning) await invoke("stop_exercise_step");
+  markStaticCanvasDirty();
+  if (engineRunning) {
+    await safeInvoke("stop_exercise_step", undefined, { silent: true });
+  }
 }
 
-async function refreshChromaticPlan(ex: ExerciseSpec) {
-  chromaticPlan = await invoke<ChromaticStep[]>("get_chromatic_plan", {
+async function refreshChromaticPlan(ex: ExerciseSpec, expectedSeq?: number): Promise<void> {
+  const reqSeq = expectedSeq ?? ++selectExSeq;
+  const res = await safeInvoke<ChromaticStep[]>("get_chromatic_plan", {
     exerciseId: ex.id,
     customProfile: latestProfile,
   });
+  if (!res.ok || reqSeq !== selectExSeq) return;
+  chromaticPlan = res.data;
   planStepIdx = 0;
   updateCueBanner();
+  markStaticCanvasDirty();
 }
 
 function activeChromaticStep(): ChromaticStep {
@@ -1255,7 +895,7 @@ function activeChromaticStep(): ChromaticStep {
   );
 }
 
-function updateCueBanner() {
+function updateCueBanner(): void {
   if (!selectedExercise) return;
   const step = activeChromaticStep();
   const copy = exCopy(selectedExercise);
@@ -1263,13 +903,16 @@ function updateCueBanner() {
   $("studio-ex-tip").textContent = step.touches_passaggio
     ? `${copy.tip}${t("cue.bridgeTip")}`
     : copy.tip;
-  $("studio-key-label").textContent = `${step.key_name} · ${planStepIdx + 1} / ${Math.max(1, chromaticPlan.length)}`;
+  $("studio-key-label").textContent = `${step.key_name} · ${planStepIdx + 1} / ${Math.max(
+    1,
+    chromaticPlan.length
+  )}`;
   $("studio-phonetic").textContent = `"${copy.phonetic}"`;
   $("studio-passaggio-badge").textContent = isBeginner() ? t("cue.bridgeB") : t("cue.bridgeS");
   $("studio-passaggio-badge").classList.toggle("hidden", !step.touches_passaggio);
 }
 
-function resetFeedbackUI() {
+function resetFeedbackUI(): void {
   latestFeedback = null;
   $("fb-headline").textContent = t("fb.idle");
   $("fb-primary-label").textContent =
@@ -1281,13 +924,16 @@ function resetFeedbackUI() {
   $("fb-details").innerHTML = "";
 }
 
-function renderFeedback(fb: PhraseFeedback) {
+function renderFeedback(fb: PhraseFeedback): void {
   latestFeedback = fb;
   const isGlide = selectedExercise?.category === "SovtGlide";
   $("fb-headline").textContent = localizeHeadline(fb.headline);
   $("fb-primary-label").textContent = isGlide ? t("fb.smoothness") : t("fb.corridor");
-  $("fb-primary-val").textContent = `${Math.round(isGlide ? fb.smoothness_percent : fb.corridor_percent)}%`;
-  $("fb-cents-val").textContent = fb.evaluated_frames > 0 ? `±${fb.mean_abs_cents.toFixed(0)} c` : "--";
+  $("fb-primary-val").textContent = `${Math.round(
+    isGlide ? fb.smoothness_percent : fb.corridor_percent
+  )}%`;
+  $("fb-cents-val").textContent =
+    fb.evaluated_frames > 0 ? `±${fb.mean_abs_cents.toFixed(0)} c` : "--";
   $("fb-vib-val").textContent = fb.healthy_vibrato_detected
     ? `${fb.avg_vibrato_rate_hz.toFixed(1)} Hz`
     : t("fb.steady");
@@ -1322,18 +968,18 @@ function renderFeedback(fb: PhraseFeedback) {
   }
 }
 
-async function startActivePhrase(useV7Override?: boolean) {
+async function startActivePhrase(useV7Override?: boolean): Promise<void> {
   if (!selectedExercise) return;
   if (!engineRunning) {
-    await startEngine(false);
-    if (!engineRunning) return;
+    const ok = await startEngine(false);
+    if (!ok) return;
   }
   const step = activeChromaticStep();
   autoMirrorTriggeredForRun = false;
   lastLessonStage = "Contextualize";
   resetFeedbackUI();
 
-  await invoke("start_exercise_step", {
+  const res = await safeInvoke("start_exercise_step", {
     exerciseId: selectedExercise.id,
     rootMidi: step.root_midi,
     bpm: studioBpm,
@@ -1341,17 +987,19 @@ async function startActivePhrase(useV7Override?: boolean) {
     useV7Modulation: useV7Override ?? step.use_v7_modulation,
     guideLevel: studioGuideLevel,
   });
-  setStatus(`${exCopy(selectedExercise).title} · ${step.key_name}`);
+  if (res.ok) {
+    setStatus(`${exCopy(selectedExercise).title} · ${step.key_name}`);
+  }
 }
 
-async function stepChromaticKey(delta: number) {
+async function stepChromaticKey(delta: number): Promise<void> {
   if (!selectedExercise || chromaticPlan.length === 0) return;
   planStepIdx = (planStepIdx + delta + chromaticPlan.length) % chromaticPlan.length;
   updateCueBanner();
   await startActivePhrase(delta > 0);
 }
 
-function updateLoopBar(stage: LessonStateSnapshot["stage"]) {
+function updateLoopBar(stage: LessonStage): void {
   $("loop-step-1").classList.toggle("active", stage === "Contextualize");
   $("loop-step-2").classList.toggle("active", stage === "AudiateBreathe");
   $("loop-step-3").classList.toggle("active", stage === "Sing");
@@ -1361,270 +1009,75 @@ function updateLoopBar(stage: LessonStateSnapshot["stage"]) {
 // =========================================================================
 // STUDIO INSPECTOR
 // =========================================================================
-async function setInspectorOpen(open: boolean) {
+async function setInspectorOpen(open: boolean): Promise<void> {
   inspectorOpen = open;
+  if (!open) spectrogramHistory.length = 0;
   $("inspector-drawer").classList.toggle("hidden", !open);
-  $("btn-toggle-inspector").classList.toggle("active", open);
+  const toggleBtn = $("btn-toggle-inspector");
+  toggleBtn.classList.toggle("active", open);
+  toggleBtn.setAttribute("aria-expanded", String(open));
   if (engineRunning) {
-    await invoke("set_inspector_enabled", { enabled: open });
+    await safeInvoke("set_inspector_enabled", { enabled: open });
   }
+  markStaticCanvasDirty();
 }
 
-function drawHistogramCanvas(bins: number[], meanBias: number) {
-  const prep = prepareCanvas($<HTMLCanvasElement>("hist-canvas"));
-  if (!prep) return;
-  const { ctx, w, h } = prep;
-
-  const maxCount = Math.max(1, ...bins);
-  const padB = 18;
-  const padT = 8;
-  const barW = (w - 16) / bins.length;
-
-  for (let i = 0; i < bins.length; i++) {
-    const norm = bins[i] / maxCount;
-    const bh = norm * (h - padB - padT);
-    const x = 8 + i * barW;
-    const y = h - padB - bh;
-    const isCenter = i >= 4 && i <= 6;
-    ctx.fillStyle = isCenter ? "#34d399" : i >= 2 && i <= 8 ? "#38bdf8" : "#f59e0b";
-    ctx.fillRect(x + 2, y, barW - 4, Math.max(2, bh));
-  }
-
-  ctx.fillStyle = "#64748b";
-  ctx.font = "9.5px monospace";
-  ctx.textAlign = "center";
-  ctx.fillText("-50", 16, h - 5);
-  ctx.fillText("0c", w / 2, h - 5);
-  ctx.fillText("+50", w - 16, h - 5);
-
-  const dirKey = meanBias > 2 ? "insp.dir.sharp" : meanBias < -2 ? "insp.dir.flat" : "insp.dir.centered";
-  const valStr = `${meanBias >= 0 ? "+" : ""}${meanBias.toFixed(1)}`;
-  $("insp-bias-label").textContent = t("insp.bias", { val: valStr, dir: t(dirKey) });
-}
-
-function drawFormantPad(ins: InspectorSnapshot) {
-  const prep = prepareCanvas($<HTMLCanvasElement>("formant-canvas"));
-  if (!prep) return;
-  const { ctx, w, h } = prep;
-
-  const xForF2 = (f2: number) => 16 + ((2600 - Math.max(700, Math.min(2600, f2))) / 1900) * (w - 32);
-  const yForF1 = (f1: number) => 16 + ((Math.max(240, Math.min(920, f1)) - 240) / 680) * (h - 32);
-
-  const landmarks: [string, number, number][] = [
-    ["i", 300, 2250],
-    ["e", 530, 1850],
-    ["a", 740, 1220],
-    ["o", 500, 900],
-    ["u", 330, 820],
-  ];
-
-  ctx.strokeStyle = "#1f2937";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  landmarks.forEach(([, f1, f2], idx) => {
-    const x = xForF2(f2);
-    const y = yForF1(f1);
-    if (idx === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.closePath();
-  ctx.stroke();
-
-  ctx.font = "11px monospace";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  for (const [label, f1, f2] of landmarks) {
-    const x = xForF2(f2);
-    const y = yForF1(f1);
-    ctx.fillStyle = "rgba(56, 189, 248, 0.14)";
-    ctx.beginPath();
-    ctx.arc(x, y, 11, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#94a3b8";
-    ctx.fillText(label, x, y);
-  }
-
-  if (ins.lpc_active && ins.f1_hz !== null && ins.f2_hz !== null) {
-    const x = xForF2(ins.f2_hz);
-    const y = yForF1(ins.f1_hz);
-    ctx.fillStyle = "rgba(52, 211, 153, 0.3)";
-    ctx.beginPath();
-    ctx.arc(x, y, 12, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#34d399";
-    ctx.beginPath();
-    ctx.arc(x, y, 5, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  $("insp-vowel-tag").textContent = ins.nearest_vowel ?? "--";
-  if (inspectorResTab === "lpc") {
-    $("insp-lpc-status").textContent =
-      ins.lpc_active && ins.f1_hz && ins.f2_hz
-        ? `F1 ${ins.f1_hz.toFixed(0)} Hz · F2 ${ins.f2_hz.toFixed(0)} Hz`
-        : currentLang === "es" && ins.lpc_status.startsWith("Paused")
-          ? "Pausado arriba de 350 Hz (límite físico LPC)"
-          : t("insp.lpcWait");
-  } else {
-    $("insp-lpc-status").textContent = t("insp.specStatus");
-  }
-}
-
-function drawSpectrogramCanvas() {
-  const prep = prepareCanvas($<HTMLCanvasElement>("spec-canvas"));
-  if (!prep) return;
-  const { ctx, w, h } = prep;
-
-  const cols = spectrogramHistory.length;
-  const maxCols = 120;
-  const colW = w / maxCols;
-  const startX = w - cols * colW;
-
-  for (let c = 0; c < cols; c++) {
-    const bins = spectrogramHistory[c];
-    const rowH = h / bins.length;
-    const x = startX + c * colW;
-    for (let b = 0; b < bins.length; b++) {
-      const v = bins[b] / 255;
-      if (v < 0.04) continue;
-      const y = h - (b + 1) * rowH;
-      const r = Math.round(v > 0.72 ? 52 + (v - 0.72) * 580 : 12);
-      const g = Math.round(v * 211);
-      const bl = Math.round(140 + v * 115);
-      ctx.fillStyle = `rgba(${Math.min(255, r)}, ${Math.min(255, g)}, ${Math.min(255, bl)}, ${0.2 + v * 0.8})`;
-      ctx.fillRect(x, y, Math.ceil(colW), Math.ceil(rowH));
-    }
-  }
-
-  // Subtle kHz guides (1k, 2k, 3k, 4k out of 5 kHz)
-  ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
-  ctx.setLineDash([3, 3]);
-  ctx.font = "9px monospace";
-  ctx.fillStyle = "rgba(148, 163, 184, 0.75)";
-  ctx.textAlign = "left";
-  ctx.textBaseline = "bottom";
-  for (let khz = 1; khz <= 4; khz++) {
-    const y = h - (khz / 5) * h;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
-    ctx.stroke();
-    ctx.fillText(`${khz}k`, 4, y - 1);
-  }
-  ctx.setLineDash([]);
-}
-
-function drawDroneCanvas(rootMidi: number, liveCenterMidi: number | null) {
-  const prep = prepareCanvas($<HTMLCanvasElement>("pitch-canvas"));
-  if (!prep) return;
-  const { ctx, w, h } = prep;
-
-  const minMidi = rootMidi - 2;
-  const maxMidi = rootMidi + 14;
-  const padL = 52;
-  const padR = 16;
-  const padT = 18;
-  const padB = 22;
-  const plotW = w - padL - padR;
-  const plotH = h - padT - padB;
-  const yFor = (m: number) => padT + ((maxMidi - m) / (maxMidi - minMidi)) * plotH;
-
-  const degrees: [number, string, boolean][] = [
-    [0, "1 Root", true],
-    [3, "m3", false],
-    [4, "3 Maj", false],
-    [5, "4th", false],
-    [7, "5th", true],
-    [10, "m7", false],
-    [12, "8 Oct", true],
-  ];
-
-  ctx.font = "11px monospace";
-  ctx.textBaseline = "middle";
-  for (const [semi, label, strong] of degrees) {
-    const y = yFor(rootMidi + semi);
-    ctx.strokeStyle = strong ? "rgba(56, 189, 248, 0.45)" : "rgba(148, 163, 184, 0.18)";
-    ctx.lineWidth = strong ? 1.6 : 1;
-    ctx.beginPath();
-    ctx.moveTo(padL, y);
-    ctx.lineTo(w - padR, y);
-    ctx.stroke();
-
-    ctx.fillStyle = strong ? "#bae6fd" : "#64748b";
-    ctx.textAlign = "right";
-    ctx.fillText(midiToName(rootMidi + semi), padL - 8, y);
-    ctx.textAlign = "left";
-    ctx.fillText(label, padL + 8, y - 8);
-  }
-
-  const maxPts = 180;
-  ctx.lineWidth = 3;
-  ctx.lineCap = "round";
-  let prevX: number | null = null;
-  let prevY: number | null = null;
-  for (let i = 0; i < dronePitchHistory.length; i++) {
-    const m = dronePitchHistory[i];
-    if (m === null || m < minMidi || m > maxMidi) {
-      prevX = null;
-      prevY = null;
-      continue;
-    }
-    const x = padL + (i / maxPts) * plotW;
-    const y = yFor(m);
-    if (prevX !== null && prevY !== null) {
-      ctx.strokeStyle = "#34d399";
-      ctx.beginPath();
-      ctx.moveTo(prevX, prevY);
-      ctx.lineTo(x, y);
-      ctx.stroke();
-    }
-    prevX = x;
-    prevY = y;
-  }
-
-  if (liveCenterMidi !== null && liveCenterMidi >= minMidi && liveCenterMidi <= maxMidi) {
-    const x = padL + (Math.max(0, dronePitchHistory.length - 1) / maxPts) * plotW;
-    ctx.fillStyle = "#34d399";
-    ctx.beginPath();
-    ctx.arc(x, yFor(liveCenterMidi), 6, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
-async function applyDroneConfig(enabled: boolean) {
-  droneEnabled = enabled;
-  $("drone-pill").textContent = enabled ? midiToName(droneRootMidi) : "OFF";
-  $("drone-pill").style.color = enabled ? "var(--emerald)" : "";
-  $("btn-drone-toggle").textContent = enabled ? t("drone.stop") : t("drone.start");
-  $("btn-drone-toggle").classList.toggle("btn-recording", enabled);
+// =========================================================================
+// DRONE / TANPURA
+// =========================================================================
+function syncDroneUI(): void {
+  $("drone-pill").textContent = droneEnabled ? midiToName(droneRootMidi) : t("drone.off");
+  $("drone-pill").style.color = droneEnabled ? "var(--emerald)" : "";
+  const toggleBtn = $("btn-drone-toggle");
+  toggleBtn.textContent = droneEnabled ? t("drone.stop") : t("drone.start");
+  toggleBtn.classList.toggle("btn-recording", droneEnabled);
+  toggleBtn.setAttribute("aria-pressed", String(droneEnabled));
   $("drone-root-val").textContent = midiToName(droneRootMidi);
+}
 
+async function applyDroneConfig(enabled: boolean): Promise<void> {
   if (enabled && !engineRunning) {
-    await startEngine(false);
+    const ok = await startEngine(false);
+    if (!ok) {
+      droneEnabled = false;
+      syncDroneUI();
+      return;
+    }
+  }
+  if (!enabled) {
+    dronePitchHistory.length = 0;
   }
   if (engineRunning) {
-    await invoke("set_drone_config", {
+    const res = await safeInvoke("set_drone_config", {
       enabled,
       rootMidi: droneRootMidi,
       voicing: droneVoicing,
       gain: droneGain,
     });
+    if (!res.ok) {
+      syncDroneUI();
+      return;
+    }
   }
+  droneEnabled = enabled;
+  syncDroneUI();
   if (!enabled) updateCueBanner();
 }
 
 // =========================================================================
 // MIDI MELODY PHRASE LOOPER
 // =========================================================================
-async function loadMelodyPhrases() {
-  melodyPhrases = await invoke<MelodyPhrase[]>("list_melody_phrases");
+async function loadMelodyPhrases(): Promise<void> {
+  const res = await safeInvoke<MelodyPhrase[]>("list_melody_phrases");
+  if (!res.ok) return;
+  melodyPhrases = res.data;
   renderLooperPhraseList();
   if (!selectedMelody && melodyPhrases.length > 0) {
     await selectMelodyPhrase(melodyPhrases[0]);
   }
 }
 
-function renderLooperPhraseList() {
+function renderLooperPhraseList(): void {
   const list = $("looper-phrase-list");
   list.innerHTML = "";
   for (const p of melodyPhrases) {
@@ -1633,16 +1086,20 @@ function renderLooperPhraseList() {
 
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `ex-item ${selectedMelody?.id === p.id ? "active" : ""}`;
+    const active = selectedMelody?.id === p.id;
+    btn.className = `ex-item ${active ? "active" : ""}`;
+    btn.setAttribute("aria-pressed", String(active));
     const titleSpan = document.createElement("span");
     titleSpan.className = "ex-item-title";
     titleSpan.textContent = p.title;
     const subSpan = document.createElement("span");
     subSpan.className = "ex-item-sub";
-    subSpan.textContent = `${p.total_bars} · ${Math.round(p.default_bpm)} BPM`;
+    subSpan.textContent = `${t("lp.barsCount", { n: p.total_bars })} · ${Math.round(
+      p.default_bpm
+    )} BPM`;
     btn.appendChild(titleSpan);
     btn.appendChild(subSpan);
-    btn.addEventListener("click", () => selectMelodyPhrase(p));
+    btn.addEventListener("click", () => void selectMelodyPhrase(p));
     row.appendChild(btn);
 
     if (p.id.startsWith("custom-")) {
@@ -1650,14 +1107,13 @@ function renderLooperPhraseList() {
       del.type = "button";
       del.className = "ex-del-btn";
       del.title = t("lp.deleteCustom");
+      del.setAttribute("aria-label", `${t("lp.deleteCustom")}: ${p.title}`);
       del.textContent = "✕";
       del.addEventListener("click", async () => {
-        try {
-          await invoke("delete_melody_phrase", { phraseId: p.id });
+        const res = await safeInvoke("delete_melody_phrase", { phraseId: p.id });
+        if (res.ok) {
           if (selectedMelody?.id === p.id) selectedMelody = null;
           await loadMelodyPhrases();
-        } catch (err) {
-          setStatus(`${err}`);
         }
       });
       row.appendChild(del);
@@ -1667,12 +1123,8 @@ function renderLooperPhraseList() {
   }
 }
 
-async function selectMelodyPhrase(p: MelodyPhrase) {
-  if (looperTimerId !== null) {
-    clearTimeout(looperTimerId);
-    looperTimerId = null;
-  }
-  looperRunning = false;
+async function selectMelodyPhrase(p: MelodyPhrase): Promise<void> {
+  stopLooperTimer();
   selectedMelody = p;
   looperStartBar = 1;
   looperEndBar = Math.min(2, p.total_bars);
@@ -1689,7 +1141,7 @@ async function selectMelodyPhrase(p: MelodyPhrase) {
   await updateLooperPreview();
 }
 
-function populateBarSelectors(totalBars: number) {
+function populateBarSelectors(totalBars: number): void {
   const sSel = $<HTMLSelectElement>("loop-start-bar");
   const eSel = $<HTMLSelectElement>("loop-end-bar");
   sSel.innerHTML = "";
@@ -1710,35 +1162,49 @@ function populateBarSelectors(totalBars: number) {
   }
 }
 
-async function updateLooperPreview() {
+function updateLooperSubLabel(): void {
+  const rangeStr = t("lp.barsRange", { a: looperStartBar, b: looperEndBar });
+  $("looper-sub").textContent = `${rangeStr} · ${t("lp.guideFader")}: ${Math.round(
+    looperGuideLevel * 100
+  )}%`;
+}
+
+async function updateLooperPreview(): Promise<void> {
   if (!selectedMelody) return;
+  const mySeq = ++looperPreviewSeq;
+  const melody = selectedMelody;
   looperEndBar = Math.max(looperStartBar, Math.min(looperStartBar + 3, looperEndBar));
   $<HTMLSelectElement>("loop-end-bar").value = String(looperEndBar);
 
-  const [spec, root] = await invoke<[ExerciseSpec, number]>("preview_melody_slice", {
-    phraseId: selectedMelody.id,
+  const res = await safeInvoke<[ExerciseSpec, number]>("preview_melody_slice", {
+    phraseId: melody.id,
     startBar: looperStartBar,
     endBar: looperEndBar,
     transposeSemitones: looperTranspose,
   });
+  if (!res.ok || mySeq !== looperPreviewSeq) return;
+  const [spec, root] = res.data;
   looperActiveSpec = spec;
   looperActiveRoot = root;
 
   const rangeStr = t("lp.barsRange", { a: looperStartBar, b: looperEndBar });
-  $("looper-title").textContent = selectedMelody.title;
-  $("looper-sub").textContent = `${rangeStr} · ${t("lp.guideFader")}: ${Math.round(looperGuideLevel * 100)}%`;
-  $("looper-range-badge").textContent = `${rangeStr} (${spec.sing_beats} · ${midiToName(root)})`;
+  $("looper-title").textContent = melody.title;
+  updateLooperSubLabel();
+  $("looper-range-badge").textContent = `${rangeStr} (${t("lp.beatsCount", {
+    n: spec.sing_beats,
+  })} · ${midiToName(root)})`;
+  markStaticCanvasDirty();
 }
 
-async function triggerLooperRun() {
+async function triggerLooperRun(): Promise<void> {
   if (!selectedMelody) return;
   if (!engineRunning) {
-    await startEngine(false);
-    if (!engineRunning) return;
+    const ok = await startEngine(false);
+    if (!ok) return;
   }
   looperRunning = true;
   looperLastStage = "Contextualize";
-  const [spec, root] = await invoke<[ExerciseSpec, number]>("start_melody_loop", {
+  const res = await safeInvoke<[ExerciseSpec, number]>("start_melody_loop", {
     phraseId: selectedMelody.id,
     startBar: looperStartBar,
     endBar: looperEndBar,
@@ -1747,6 +1213,11 @@ async function triggerLooperRun() {
     breathBeats: 2,
     guideLevel: looperGuideLevel,
   });
+  if (!res.ok) {
+    looperRunning = false;
+    return;
+  }
+  const [spec, root] = res.data;
   looperActiveSpec = spec;
   looperActiveRoot = root;
 }
@@ -1754,7 +1225,16 @@ async function triggerLooperRun() {
 // =========================================================================
 // OFFLINE VOICE JOURNAL
 // =========================================================================
-async function saveCurrentTakeToJournal(source: "studio" | "looper") {
+async function replayMirrorForDuration(singBeats: number, bpm: number): Promise<void> {
+  if (!engineRunning) return;
+  const singSecs = (singBeats * 60.0) / Math.max(30, bpm);
+  await safeInvoke("replay_vocal_mirror", {
+    durationSecs: Math.max(1.5, Math.min(25.0, singSecs + 0.3)),
+    preferLastPhrase: true,
+  });
+}
+
+async function saveCurrentTakeToJournal(source: "studio" | "looper"): Promise<void> {
   if (!engineRunning) return;
   const spec = source === "studio" ? selectedExercise : looperActiveSpec;
   const fb = source === "studio" ? latestFeedback : looperFeedback;
@@ -1782,215 +1262,297 @@ async function saveCurrentTakeToJournal(source: "studio" | "looper") {
     duration_secs: singSecs,
   };
 
-  try {
-    const saved = await invoke<JournalEntry>("save_journal_take", {
-      entry,
-      durationSecs: Math.max(2.0, Math.min(25.0, singSecs + 0.3)),
-    });
+  const res = await safeInvoke<JournalEntry>("save_journal_take", {
+    entry,
+    durationSecs: Math.max(2.0, Math.min(25.0, singSecs + 0.3)),
+  });
+  if (res.ok) {
+    const saved = res.data;
     setStatus(
       currentLang === "es"
         ? `Guardado "${saved.exercise_title}" (${saved.key_name}) en tu Diario local.`
         : `Saved "${saved.exercise_title}" (${saved.key_name}) to your offline Journal.`
     );
-  } catch (err) {
-    setStatus(`${err}`);
   }
 }
 
-async function refreshJournalUI() {
-  try {
-    const [dir, entries] = await Promise.all([
-      invoke<string>("get_journal_dir"),
-      invoke<JournalEntry[]>("list_journal_entries"),
-    ]);
-    $("journal-path-pill").textContent = `OFFLINE: ${dir}`;
-    $("j-stat-count").textContent = String(entries.length);
+async function refreshJournalUI(): Promise<void> {
+  const [dirRes, entriesRes] = await Promise.all([
+    safeInvoke<string>("get_journal_dir"),
+    safeInvoke<JournalEntry[]>("list_journal_entries"),
+  ]);
+  if (!dirRes.ok || !entriesRes.ok) return;
+  const dir = dirRes.data;
+  const entries = entriesRes.data;
 
-    if (entries.length > 0) {
-      const avgCorr = entries.reduce((acc, e) => acc + e.corridor_percent, 0) / entries.length;
-      const avgCents = entries.reduce((acc, e) => acc + e.mean_abs_cents, 0) / entries.length;
-      $("j-stat-corridor").textContent = `${Math.round(avgCorr)}%`;
-      $("j-stat-cents").textContent = `±${avgCents.toFixed(1)} c`;
-    } else {
-      $("j-stat-corridor").textContent = "--";
-      $("j-stat-cents").textContent = "--";
-    }
+  $("journal-path-pill").textContent = `${t("jn.offlinePrefix")}: ${dir}`;
+  $("j-stat-count").textContent = String(entries.length);
 
-    const list = $("journal-list");
-    list.innerHTML = "";
-    if (entries.length === 0) {
-      list.innerHTML = `<div class="empty-state">${t("jn.empty")}</div>`;
-      return;
-    }
+  if (entries.length > 0) {
+    const avgCorr = entries.reduce((acc, e) => acc + e.corridor_percent, 0) / entries.length;
+    const avgCents = entries.reduce((acc, e) => acc + e.mean_abs_cents, 0) / entries.length;
+    $("j-stat-corridor").textContent = `${Math.round(avgCorr)}%`;
+    $("j-stat-cents").textContent = `±${avgCents.toFixed(1)} c`;
+  } else {
+    $("j-stat-corridor").textContent = "--";
+    $("j-stat-cents").textContent = "--";
+  }
 
-    for (const e of entries) {
-      const card = document.createElement("div");
-      card.className = "journal-entry";
-      const dateStr = new Date(e.timestamp_unix * 1000).toLocaleString(
-        currentLang === "es" ? "es-MX" : "en-US"
-      );
-      const vibText = e.vibrato_rate_hz > 0 ? ` · Vib ${e.vibrato_rate_hz.toFixed(1)} Hz` : "";
+  const list = $("journal-list");
+  list.innerHTML = "";
+  if (entries.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = t("jn.empty");
+    list.appendChild(empty);
+    return;
+  }
 
-      const top = document.createElement("div");
-      top.className = "journal-entry-top";
+  for (const e of entries) {
+    const card = document.createElement("div");
+    card.className = "journal-entry";
+    const dateStr = new Date(e.timestamp_unix * 1000).toLocaleString(
+      currentLang === "es" ? "es-MX" : "en-US"
+    );
+    const vibText = e.vibrato_rate_hz > 0 ? ` · Vib ${e.vibrato_rate_hz.toFixed(1)} Hz` : "";
 
-      const info = document.createElement("div");
-      const titleEl = document.createElement("div");
-      titleEl.className = "journal-entry-title";
-      titleEl.textContent = e.exercise_title;
-      const metaEl = document.createElement("div");
-      metaEl.className = "journal-entry-meta mono";
-      metaEl.textContent = `${dateStr} · ${e.key_name} · ${Math.round(e.bpm)} BPM · ${Math.round(e.corridor_percent)}%${vibText}`;
-      info.appendChild(titleEl);
-      info.appendChild(metaEl);
+    const top = document.createElement("div");
+    top.className = "journal-entry-top";
 
-      const actions = document.createElement("div");
-      actions.className = "journal-entry-actions";
-      const playBtn = document.createElement("button");
-      playBtn.className = "btn btn-secondary btn-play-take";
-      playBtn.type = "button";
-      playBtn.disabled = !e.wav_filename;
-      playBtn.textContent = t("jn.play", { s: e.duration_secs.toFixed(1) });
+    const info = document.createElement("div");
+    const titleEl = document.createElement("div");
+    titleEl.className = "journal-entry-title";
+    titleEl.textContent = e.exercise_title;
+    const metaEl = document.createElement("div");
+    metaEl.className = "journal-entry-meta mono";
+    metaEl.textContent = `${dateStr} · ${e.key_name} · ${Math.round(e.bpm)} BPM · ${Math.round(
+      e.corridor_percent
+    )}%${vibText}`;
+    info.appendChild(titleEl);
+    info.appendChild(metaEl);
 
-      const delBtn = document.createElement("button");
-      delBtn.className = "btn btn-ghost btn-del-take";
-      delBtn.type = "button";
-      delBtn.textContent = t("jn.delete");
-      actions.appendChild(playBtn);
-      actions.appendChild(delBtn);
+    const actions = document.createElement("div");
+    actions.className = "journal-entry-actions";
+    const playBtn = document.createElement("button");
+    playBtn.className = "btn btn-secondary btn-play-take";
+    playBtn.type = "button";
+    playBtn.disabled = !e.wav_filename;
+    playBtn.textContent = t("jn.play", { s: e.duration_secs.toFixed(1) });
 
-      top.appendChild(info);
-      top.appendChild(actions);
+    const delBtn = document.createElement("button");
+    delBtn.className = "btn btn-ghost btn-del-take";
+    delBtn.type = "button";
+    delBtn.textContent = t("jn.delete");
+    actions.appendChild(playBtn);
+    actions.appendChild(delBtn);
 
-      const noteInput = document.createElement("input");
-      noteInput.className = "journal-note-input";
-      noteInput.type = "text";
-      noteInput.placeholder = t("jn.notePlaceholder");
-      noteInput.value = e.notes;
+    top.appendChild(info);
+    top.appendChild(actions);
 
-      card.appendChild(top);
-      card.appendChild(noteInput);
+    const noteInput = document.createElement("input");
+    noteInput.className = "journal-note-input";
+    noteInput.type = "text";
+    noteInput.placeholder = t("jn.notePlaceholder");
+    noteInput.value = e.notes;
 
-      playBtn.addEventListener("click", async () => {
-        try {
-          if (!engineRunning) await startEngine(false);
-          await invoke("play_journal_take", { id: e.id });
-        } catch (err) {
-          setStatus(`${err}`);
-        }
-      });
+    card.appendChild(top);
+    card.appendChild(noteInput);
 
-      delBtn.addEventListener("click", async () => {
-        await invoke("delete_journal_entry", { id: e.id });
-        await refreshJournalUI();
-      });
+    playBtn.addEventListener("click", async () => {
+      if (!engineRunning) {
+        const ok = await startEngine(false);
+        if (!ok) return;
+      }
+      await safeInvoke("play_journal_take", { id: e.id });
+    });
 
-      noteInput.addEventListener("change", async () => {
-        await invoke("update_journal_notes", { id: e.id, notes: noteInput.value });
-      });
+    delBtn.addEventListener("click", async () => {
+      const delRes = await safeInvoke("delete_journal_entry", { id: e.id });
+      if (delRes.ok) await refreshJournalUI();
+    });
 
-      list.appendChild(card);
-    }
-  } catch (err) {
-    setStatus(`${err}`);
+    noteInput.addEventListener("change", async () => {
+      await safeInvoke("update_journal_notes", { id: e.id, notes: noteInput.value });
+    });
+
+    list.appendChild(card);
   }
 }
 
 // =========================================================================
-// 60 FPS POLLING LOOP
+// 60 FPS POLLING LOOP (IDLE-PAUSING & POST-AWAIT VIEW-EPOCH GUARDED)
 // =========================================================================
-async function pollLoop(now = performance.now()) {
-  if (document.hidden || now - lastPollMs < 16) {
-    requestAnimationFrame(pollLoop);
+async function updateProfilerStepProgress(
+  samples: number,
+  stepIdx: number,
+  stage: ProfilerStage,
+  progId: string,
+  cntId: string,
+  noteId: string,
+  hzId: string,
+  activeKey: string,
+  promptKey: string,
+  tSnap: TelemetrySnapshot
+): Promise<void> {
+  const pct = Math.min(100, Math.round((samples / TARGET_FRAMES) * 100));
+  const progEl = $(progId);
+  progEl.style.width = `${pct}%`;
+  progEl.setAttribute("aria-valuenow", String(pct));
+
+  const cntText =
+    samples >= TARGET_FRAMES
+      ? t("prof.captured")
+      : t("prof.frames", { n: samples, target: TARGET_FRAMES });
+  const cntEl = $(cntId);
+  if (cntEl.textContent !== cntText) cntEl.textContent = cntText;
+
+  if (samples >= TARGET_FRAMES && !completedSteps.has(stepIdx)) {
+    completedSteps.add(stepIdx);
+    if (activeProfilerStage === stage) {
+      await safeInvoke("set_profiler_stage", { stage: "Idle" }, { silent: true });
+    }
+    updateStepperUI();
+  }
+  if (currentStep === stepIdx) {
+    $(noteId).textContent = tSnap.is_voiced ? tSnap.note_name : "--";
+    $(hzId).textContent = tSnap.frequency_hz
+      ? `${tSnap.frequency_hz.toFixed(1)} Hz`
+      : activeProfilerStage === stage
+        ? t(activeKey)
+        : t(promptKey);
+  }
+}
+
+function makeEmptyLesson(rootMidi: number, bpm: number, breathBeats: number, singBeats: number): LessonStateSnapshot {
+  return {
+    stage: "Idle",
+    exercise_id: null,
+    root_midi: rootMidi,
+    bpm,
+    context_beats: 2,
+    breath_beats: breathBeats,
+    sing_beats: singBeats,
+    elapsed_beats: 0,
+    sing_beat: -4,
+    breath_beat_num: 0,
+    trace: [],
+    feedback: null,
+  };
+}
+
+async function pollLoop(now = performance.now()): Promise<void> {
+  rafId = null;
+  if (!shouldKeepPolling()) return;
+
+  if (now - lastPollMs < 16) {
+    schedulePoll();
     return;
   }
   lastPollMs = now;
 
-  if (engineRunning && appMode !== "journal") {
-    try {
-      const tSnap = await invoke<TelemetrySnapshot>("get_telemetry");
-      activeProfilerStage = tSnap.profiler_stage;
+  const epochAtStart = viewEpoch;
+  const modeAtStart = appMode;
 
-      if (tSnap.stream_error) {
-        $("disconnect-banner").classList.remove("hidden");
-        $("disconnect-detail").textContent = tSnap.stream_error;
-        const pill = $("btn-open-setup");
-        pill.className = "pill pill-btn pill-warn";
+  if (engineRunning && modeAtStart !== "journal") {
+    const tRes = await safeInvoke<TelemetrySnapshot>("get_telemetry", undefined, { silent: true });
+    if (!tRes.ok || !engineRunning || viewEpoch !== epochAtStart || appMode !== modeAtStart) {
+      schedulePoll();
+      return;
+    }
+    const tSnap = tRes.data;
+    activeProfilerStage = tSnap.profiler_stage;
+
+    // Update or clear disconnect banner cleanly on recovery
+    if (tSnap.stream_error) {
+      $("disconnect-banner").classList.remove("hidden");
+      $("disconnect-detail").textContent = tSnap.stream_error;
+      $("btn-open-setup").className = "pill pill-btn pill-warn";
+    } else {
+      $("disconnect-banner").classList.add("hidden");
+      $("btn-open-setup").className = "pill pill-btn pill-live";
+    }
+
+    if (modeAtStart === "setup") {
+      updateProfilerButtons();
+      const badge = $("step-live-badge");
+      if (tSnap.is_voiced && tSnap.frequency_hz) {
+        badge.classList.remove("hidden");
+        badge.textContent = `${tSnap.note_name} · ${tSnap.frequency_hz.toFixed(0)} Hz`;
+      } else {
+        badge.classList.add("hidden");
       }
 
-      if (appMode === "setup") {
-        updateProfilerButtons();
-        const badge = $("step-live-badge");
-        if (tSnap.is_voiced && tSnap.frequency_hz) {
-          badge.classList.remove("hidden");
-          badge.textContent = `${tSnap.note_name} · ${tSnap.frequency_hz.toFixed(0)} Hz`;
-        } else {
-          badge.classList.add("hidden");
-        }
-
-        if (currentStep === 0) {
-          $("step1-dbfs").textContent = `${tSnap.rms_dbfs.toFixed(1)} dBFS`;
-          $("step1-note-check").textContent = tSnap.is_voiced
-            ? t("s1.heard", { note: tSnap.note_name })
-            : t("s1.listening");
-          drawMeter("meter-step1", tSnap.rms_dbfs, tSnap.is_voiced, false);
-        }
-        if (currentStep === 1) {
-          $("step2-dbfs").textContent = `${tSnap.rms_dbfs.toFixed(1)} dBFS`;
-          drawMeter("meter-step2", tSnap.rms_dbfs, tSnap.is_voiced, true);
-        }
-        if (tSnap.noise_floor_result) {
-          const nf = tSnap.noise_floor_result;
-          const nfKey = `${nf.p95_dbfs.toFixed(2)}:${nf.recommended_gate_dbfs.toFixed(2)}`;
-          if (nfKey !== lastNoiseFloorKey) {
-            lastNoiseFloorKey = nfKey;
-            noiseGateDbfs = nf.recommended_gate_dbfs;
-            $<HTMLInputElement>("slider-gate").value = nf.recommended_gate_dbfs.toFixed(1);
-            $("gate-val").textContent = `${nf.recommended_gate_dbfs.toFixed(1)} dBFS`;
-          }
+      if (currentStep === 0) {
+        $("step1-dbfs").textContent = `${tSnap.rms_dbfs.toFixed(1)} dBFS`;
+        $("step1-note-check").textContent = tSnap.is_voiced
+          ? t("s1.heard", { note: tSnap.note_name })
+          : t("s1.listening");
+        drawMeter(
+          $<HTMLCanvasElement>("meter-step1"),
+          tSnap.rms_dbfs,
+          tSnap.is_voiced,
+          false,
+          noiseGateDbfs
+        );
+      }
+      if (currentStep === 1) {
+        $("step2-dbfs").textContent = `${tSnap.rms_dbfs.toFixed(1)} dBFS`;
+        drawMeter(
+          $<HTMLCanvasElement>("meter-step2"),
+          tSnap.rms_dbfs,
+          tSnap.is_voiced,
+          true,
+          noiseGateDbfs
+        );
+      }
+      if (tSnap.noise_floor_result) {
+        const nf = tSnap.noise_floor_result;
+        const nfKey = `${nf.p95_dbfs.toFixed(2)}:${nf.recommended_gate_dbfs.toFixed(2)}`;
+        if (nfKey !== lastNoiseFloorKey) {
+          lastNoiseFloorKey = nfKey;
+          noiseGateDbfs = nf.recommended_gate_dbfs;
+          $<HTMLInputElement>("slider-gate").value = nf.recommended_gate_dbfs.toFixed(1);
+          $("gate-val").textContent = `${nf.recommended_gate_dbfs.toFixed(1)} dBFS`;
           const el = $("res-noise");
-          el.classList.remove("hidden");
           el.className = "result-banner ok";
           el.textContent = t("s2.done", {
             p95: nf.p95_dbfs.toFixed(1),
             gate: nf.recommended_gate_dbfs.toFixed(1),
           });
-          if (!completedSteps.has(1)) {
-            completedSteps.add(1);
-            updateStepperUI();
-          }
         }
-        if (tSnap.bleed_result) {
-          const bl = tSnap.bleed_result;
-          const el = $("res-bleed");
-          el.classList.remove("hidden");
-          el.className = `result-banner ${bl.bleed_detected ? "warn" : "ok"}`;
-          el.textContent = bl.bleed_detected
-            ? t("s3.warn", { db: bl.bleed_delta_db.toFixed(1) })
-            : t("s3.ok", { db: bl.bleed_delta_db.toFixed(1) });
-          if (!completedSteps.has(2)) {
-            completedSteps.add(2);
-            updateStepperUI();
-          }
+        if (!completedSteps.has(1)) {
+          completedSteps.add(1);
+          updateStepperUI();
         }
-        if (tSnap.latency_result) {
-          const lr = tSnap.latency_result;
-          const latKey = `${lr.rtt_samples}:${lr.locked}:${lr.dry_monitor_allowed}`;
+      }
+      if (tSnap.bleed_result && currentStep === 2) {
+        const bl = tSnap.bleed_result;
+        const el = $("res-bleed");
+        el.className = `result-banner ${bl.bleed_detected ? "warn" : "ok"}`;
+        el.textContent = bl.bleed_detected
+          ? t("s3.warn", { db: bl.bleed_delta_db.toFixed(1) })
+          : t("s3.ok", { db: bl.bleed_delta_db.toFixed(1) });
+        if (!completedSteps.has(2)) {
+          completedSteps.add(2);
+          updateStepperUI();
+        }
+      }
+      if (tSnap.latency_result) {
+        const lr = tSnap.latency_result;
+        const latKey = `${lr.rtt_samples}:${lr.locked}:${lr.dry_monitor_allowed}`;
+        if (latKey !== lastLatencyKey) {
+          lastLatencyKey = latKey;
           const el = $("res-latency");
-          el.classList.remove("hidden");
           if (lr.locked) {
-            if (latKey !== lastLatencyKey) {
-              lastLatencyKey = latKey;
-              dryMonitorAllowed = lr.dry_monitor_allowed;
-              updateMonitorButtons();
-            }
+            dryMonitorAllowed = lr.dry_monitor_allowed;
+            updateMonitorButtons();
             el.className = "result-banner ok";
             el.textContent = lr.dry_monitor_allowed
               ? t("s4.lockedDry", { ms: lr.rtt_ms.toFixed(1) })
               : t("s4.lockedSafe", { ms: lr.rtt_ms.toFixed(1) });
             if (lastAppliedRtt !== lr.rtt_samples) {
               lastAppliedRtt = lr.rtt_samples;
-              await invoke("apply_latency_calibration", {
+              await safeInvoke("apply_latency_calibration", {
                 rttSamples: lr.rtt_samples,
                 rttMs: lr.rtt_ms,
                 dryAllowed: lr.dry_monitor_allowed,
@@ -2005,154 +1567,208 @@ async function pollLoop(now = performance.now()) {
             el.textContent = t("s4.retry");
           }
         }
+      }
 
-        const spPct = Math.min(100, Math.round((tSnap.profiler_speaking_samples / TARGET_FRAMES) * 100));
-        $("prog-speaking").style.width = `${spPct}%`;
-        $("cnt-speaking").textContent =
-          tSnap.profiler_speaking_samples >= TARGET_FRAMES
-            ? t("prof.captured")
-            : t("prof.frames", { n: tSnap.profiler_speaking_samples, target: TARGET_FRAMES });
-        if (tSnap.profiler_speaking_samples >= TARGET_FRAMES && !completedSteps.has(4)) {
-          completedSteps.add(4);
-          if (activeProfilerStage === "Speaking") await invoke("set_profiler_stage", { stage: "Idle" });
-          updateStepperUI();
-        }
-        if (currentStep === 4) {
-          $("step5-note").textContent = tSnap.is_voiced ? tSnap.note_name : "--";
-          $("step5-hz").textContent = tSnap.frequency_hz
-            ? `${tSnap.frequency_hz.toFixed(1)} Hz`
-            : activeProfilerStage === "Speaking"
-              ? t("s5.active")
-              : t("s5.prompt");
-        }
+      if (viewEpoch !== epochAtStart || appMode !== "setup") {
+        schedulePoll();
+        return;
+      }
 
-        const lowPct = Math.min(100, Math.round((tSnap.profiler_low_samples / TARGET_FRAMES) * 100));
-        $("prog-low").style.width = `${lowPct}%`;
-        $("cnt-low").textContent =
-          tSnap.profiler_low_samples >= TARGET_FRAMES
-            ? t("prof.captured")
-            : t("prof.frames", { n: tSnap.profiler_low_samples, target: TARGET_FRAMES });
-        if (tSnap.profiler_low_samples >= TARGET_FRAMES && !completedSteps.has(5)) {
-          completedSteps.add(5);
-          if (activeProfilerStage === "LowRange") await invoke("set_profiler_stage", { stage: "Idle" });
-          updateStepperUI();
-        }
-        if (currentStep === 5) {
-          $("step6-note").textContent = tSnap.is_voiced ? tSnap.note_name : "--";
-          $("step6-hz").textContent = tSnap.frequency_hz
-            ? `${tSnap.frequency_hz.toFixed(1)} Hz`
-            : activeProfilerStage === "LowRange"
-              ? t("s6.active")
-              : t("s6.prompt");
-        }
+      await updateProfilerStepProgress(
+        tSnap.profiler_speaking_samples,
+        4,
+        "Speaking",
+        "prog-speaking",
+        "cnt-speaking",
+        "step5-note",
+        "step5-hz",
+        "s5.active",
+        "s5.prompt",
+        tSnap
+      );
+      await updateProfilerStepProgress(
+        tSnap.profiler_low_samples,
+        5,
+        "LowRange",
+        "prog-low",
+        "cnt-low",
+        "step6-note",
+        "step6-hz",
+        "s6.active",
+        "s6.prompt",
+        tSnap
+      );
+      await updateProfilerStepProgress(
+        tSnap.profiler_high_samples,
+        6,
+        "HighRange",
+        "prog-high",
+        "cnt-high",
+        "step7-note",
+        "step7-hz",
+        "s7.active",
+        "s7.prompt",
+        tSnap
+      );
+      if (currentStep === 6) {
+        $("step7-yell-warn").classList.toggle("hidden", !tSnap.yelling_reflex_flagged);
+      }
 
-        const highPct = Math.min(100, Math.round((tSnap.profiler_high_samples / TARGET_FRAMES) * 100));
-        $("prog-high").style.width = `${highPct}%`;
-        $("cnt-high").textContent =
-          tSnap.profiler_high_samples >= TARGET_FRAMES
-            ? t("prof.captured")
-            : t("prof.frames", { n: tSnap.profiler_high_samples, target: TARGET_FRAMES });
-        if (tSnap.profiler_high_samples >= TARGET_FRAMES && !completedSteps.has(6)) {
-          completedSteps.add(6);
-          if (activeProfilerStage === "HighRange") await invoke("set_profiler_stage", { stage: "Idle" });
-          updateStepperUI();
-        }
-        if (currentStep === 6) {
-          $("step7-note").textContent = tSnap.is_voiced ? tSnap.note_name : "--";
-          $("step7-hz").textContent = tSnap.frequency_hz
-            ? `${tSnap.frequency_hz.toFixed(1)} Hz`
-            : activeProfilerStage === "HighRange"
-              ? t("s7.active")
-              : t("s7.prompt");
-          $("step7-yell-warn").classList.toggle("hidden", !tSnap.yelling_reflex_flagged);
-        }
+      // Accept newly finalized OR re-measured vocal profiles
+      if (
+        tSnap.vocal_profile &&
+        (!latestProfile || profilesDiffer(latestProfile, tSnap.vocal_profile))
+      ) {
+        latestProfile = tSnap.vocal_profile;
+        renderProfileSummary(latestProfile);
+      }
+      if (currentStep === 7 && viewEpoch === epochAtStart && appMode === "setup") {
+        drawRangeMap(
+          $<HTMLCanvasElement>("range-map-canvas"),
+          latestProfile,
+          tSnap.center_midi,
+          currentLang,
+          t("s8.emptyMap")
+        );
+      }
+    } else if (modeAtStart === "studio") {
+      const lessonRes = await safeInvoke<LessonStateSnapshot>("get_lesson_state", undefined, {
+        silent: true,
+      });
+      if (!lessonRes.ok || !engineRunning || viewEpoch !== epochAtStart || appMode !== "studio") {
+        schedulePoll();
+        return;
+      }
+      const lesson = lessonRes.data;
+      updateLoopBar(lesson.stage);
+      const step = activeChromaticStep();
+      const hideTrace = blindMode && lesson.stage === "Sing";
 
-        if (tSnap.vocal_profile && !latestProfile) {
-          latestProfile = tSnap.vocal_profile;
-          renderProfileSummary(latestProfile);
+      if (tSnap.drone_active && lesson.stage === "Idle") {
+        dronePitchHistory.push(tSnap.center_midi);
+        if (dronePitchHistory.length > 180) dronePitchHistory.shift();
+        $("studio-ex-title").textContent = t("drone.canvasTitle");
+        $("studio-ex-tip").textContent = t("drone.canvasTip");
+        $("studio-key-label").textContent = `${midiToName(
+          tSnap.drone_root_midi
+        )} · ${droneVoicingLabel(droneVoicing)}`;
+        $("studio-phonetic").textContent = tSnap.is_voiced
+          ? `${tSnap.note_name} (${
+              tSnap.cents_from_nearest >= 0 ? "+" : ""
+            }${tSnap.cents_from_nearest.toFixed(0)} c)`
+          : "--";
+        $("canvas-overlay").classList.add("hidden");
+        drawDroneCanvas({
+          canvas: $<HTMLCanvasElement>("pitch-canvas"),
+          rootMidi: tSnap.drone_root_midi,
+          liveCenterMidi: tSnap.center_midi,
+          history: dronePitchHistory,
+          intervalLabels: {
+            root: t("drone.iv.root"),
+            maj3: t("drone.iv.maj3"),
+            fourth: t("drone.iv.fourth"),
+            fifth: t("drone.iv.fifth"),
+            oct: t("drone.iv.oct"),
+          },
+        });
+      } else {
+        if (droneEnabled && !tSnap.drone_active) {
+          droneEnabled = false;
+          dronePitchHistory.length = 0;
+          syncDroneUI();
+          updateCueBanner();
         }
-        if (currentStep === 7) drawRangeMap(latestProfile, tSnap.center_midi);
-      } else if (appMode === "studio") {
-        const lesson = await invoke<LessonStateSnapshot>("get_lesson_state");
-        updateLoopBar(lesson.stage);
-        const step = activeChromaticStep();
-        const hideTrace = blindMode && lesson.stage === "Sing";
-        if (tSnap.drone_active && lesson.stage === "Idle") {
-          dronePitchHistory.push(tSnap.center_midi);
-          if (dronePitchHistory.length > 180) dronePitchHistory.shift();
-          $("studio-ex-title").textContent = t("drone.canvasTitle");
-          $("studio-ex-tip").textContent = t("drone.canvasTip");
-          $("studio-key-label").textContent = `${midiToName(tSnap.drone_root_midi)} · ${droneVoicing}`;
-          $("studio-phonetic").textContent = tSnap.is_voiced
-            ? `${tSnap.note_name} (${tSnap.cents_from_nearest >= 0 ? "+" : ""}${tSnap.cents_from_nearest.toFixed(0)} c)`
-            : "--";
-          $("canvas-overlay").classList.add("hidden");
-          drawDroneCanvas(tSnap.drone_root_midi, tSnap.center_midi);
-        } else {
-          if (droneEnabled && !tSnap.drone_active) {
-            droneEnabled = false;
-            $("drone-pill").textContent = "OFF";
-            $("drone-pill").style.color = "";
-            $("btn-drone-toggle").textContent = t("drone.start");
-            $("btn-drone-toggle").classList.remove("btn-recording");
-            updateCueBanner();
-          }
-          const root = lesson.stage === "Idle" ? step.root_midi : lesson.root_midi;
-          drawCorridorCanvas("pitch-canvas", selectedExercise, root, lesson, tSnap.center_midi, hideTrace);
-        }
+        const root = lesson.stage === "Idle" ? step.root_midi : lesson.root_midi;
+        drawCorridorCanvas({
+          canvas: $<HTMLCanvasElement>("pitch-canvas"),
+          spec: selectedExercise,
+          root,
+          lesson,
+          liveCenterMidi: tSnap.center_midi,
+          hideTraceNow: hideTrace,
+          profile: latestProfile,
+          higherLabel: t("canvas.higher"),
+          lowerLabel: t("canvas.lower"),
+        });
+      }
 
-        const overlay = $("canvas-overlay");
-        if (lesson.stage === "Contextualize" && selectedExercise) {
-          overlay.classList.remove("hidden");
-          $("overlay-title").textContent =
-            selectedExercise.category === "CallAndResponse"
-              ? t("ov.listenMotif")
-              : t("ov.listenChord");
-          $("overlay-sub").textContent = t("ov.keySub", { key: step.key_name });
-        } else if (lesson.stage === "AudiateBreathe") {
-          overlay.classList.remove("hidden");
-          $("overlay-title").textContent = isBeginner() ? t("ov.breatheB") : t("ov.breatheS");
-          $("overlay-sub").textContent = t("ov.beatSub", {
-            i: lesson.breath_beat_num,
-            n: lesson.breath_beats,
-          });
-        } else if (hideTrace && selectedExercise) {
-          overlay.classList.remove("hidden");
-          $("overlay-title").textContent = `"${exCopy(selectedExercise).phonetic}"`;
-          $("overlay-sub").textContent = t("ov.blindSub");
-        } else {
-          overlay.classList.add("hidden");
-        }
+      const overlay = $("canvas-overlay");
+      if (lesson.stage === "Contextualize" && selectedExercise) {
+        overlay.classList.remove("hidden");
+        $("overlay-title").textContent =
+          selectedExercise.category === "CallAndResponse"
+            ? t("ov.listenMotif")
+            : t("ov.listenChord");
+        $("overlay-sub").textContent = t("ov.keySub", { key: step.key_name });
+      } else if (lesson.stage === "AudiateBreathe") {
+        overlay.classList.remove("hidden");
+        $("overlay-title").textContent = isBeginner() ? t("ov.breatheB") : t("ov.breatheS");
+        $("overlay-sub").textContent = t("ov.beatSub", {
+          i: lesson.breath_beat_num,
+          n: lesson.breath_beats,
+        });
+      } else if (hideTrace && selectedExercise) {
+        overlay.classList.remove("hidden");
+        $("overlay-title").textContent = `"${exCopy(selectedExercise).phonetic}"`;
+        $("overlay-sub").textContent = t("ov.blindSub");
+      } else {
+        overlay.classList.add("hidden");
+      }
 
-        if (lesson.stage === "Review" && lastLessonStage !== "Review") {
-          if (lesson.feedback) renderFeedback(lesson.feedback);
-          if (autoMirror && !autoMirrorTriggeredForRun && selectedExercise) {
-            autoMirrorTriggeredForRun = true;
-            const singSecs = (selectedExercise.sing_beats * 60.0) / studioBpm;
-            await invoke("replay_vocal_mirror", {
-              durationSecs: Math.max(1.5, Math.min(20.0, singSecs + 0.3)),
-              preferLastPhrase: true,
-            });
-          }
+      if (lesson.stage === "Review" && lastLessonStage !== "Review") {
+        if (lesson.feedback) renderFeedback(lesson.feedback);
+        if (autoMirror && !autoMirrorTriggeredForRun && selectedExercise) {
+          autoMirrorTriggeredForRun = true;
+          await replayMirrorForDuration(selectedExercise.sing_beats, studioBpm);
         }
-        lastLessonStage = lesson.stage;
+      }
+      lastLessonStage = lesson.stage;
 
-        if (inspectorOpen) {
-          const ins = await invoke<InspectorSnapshot>("get_inspector_state");
+      if (inspectorOpen && viewEpoch === epochAtStart && appMode === "studio") {
+        const insRes = await safeInvoke<InspectorSnapshot>("get_inspector_state", undefined, {
+          silent: true,
+        });
+        if (
+          insRes.ok &&
+          inspectorOpen &&
+          engineRunning &&
+          viewEpoch === epochAtStart &&
+          appMode === "studio"
+        ) {
+          const ins = insRes.data;
           $("insp-vib-rate").textContent =
             ins.vibrato_rate_hz > 0 ? `${ins.vibrato_rate_hz.toFixed(1)} Hz` : "-- Hz";
           $("insp-vib-extent").textContent = `±${ins.vibrato_extent_cents.toFixed(0)} c`;
-          $("insp-hnr-val").textContent = t("insp.clarity", { db: ins.relative_hnr_db.toFixed(1) });
+          $("insp-hnr-val").textContent = t("insp.clarity", {
+            db: ins.relative_hnr_db.toFixed(1),
+          });
           $("insp-hnr-bar").style.width = `${Math.min(100, (ins.relative_hnr_db / 28.0) * 100)}%`;
-          drawHistogramCanvas(ins.cent_histogram, ins.mean_bias_cents);
+
+          drawHistogramCanvas($<HTMLCanvasElement>("hist-canvas"), ins.cent_histogram);
+          const dirKey =
+            ins.mean_bias_cents > 2
+              ? "insp.dir.sharp"
+              : ins.mean_bias_cents < -2
+                ? "insp.dir.flat"
+                : "insp.dir.centered";
+          const valStr = `${ins.mean_bias_cents >= 0 ? "+" : ""}${ins.mean_bias_cents.toFixed(1)}`;
+          $("insp-bias-label").textContent = t("insp.bias", { val: valStr, dir: t(dirKey) });
+
           if (ins.spectrum_bins && ins.spectrum_bins.length > 0) {
             spectrogramHistory.push(ins.spectrum_bins);
             if (spectrogramHistory.length > 120) spectrogramHistory.shift();
           }
           if (inspectorResTab === "lpc") {
-            drawFormantPad(ins);
+            drawFormantPad($<HTMLCanvasElement>("formant-canvas"), ins);
+            $("insp-vowel-tag").textContent = ins.nearest_vowel ?? "--";
+            $("insp-lpc-status").textContent =
+              ins.lpc_active && ins.f1_hz && ins.f2_hz
+                ? `F1 ${ins.f1_hz.toFixed(0)} Hz · F2 ${ins.f2_hz.toFixed(0)} Hz`
+                : currentLang === "es" && ins.lpc_status.startsWith("Paused")
+                  ? "Pausado arriba de 350 Hz (límite físico LPC)"
+                  : t("insp.lpcWait");
           } else {
-            drawSpectrogramCanvas();
+            drawSpectrogramCanvas($<HTMLCanvasElement>("spec-canvas"), spectrogramHistory);
             $("insp-lpc-status").textContent = t("insp.specStatus");
           }
 
@@ -2162,7 +1778,7 @@ async function pollLoop(now = performance.now()) {
             const pct = Math.max(4, Math.min(96, 50 + (lastMs / 150) * 46));
             $("insp-timing-dot").style.left = `${pct}%`;
             const meanMs = ins.mean_onset_timing_ms;
-            const dirKey =
+            const timingDirKey =
               meanMs < -12
                 ? "insp.timingEarly"
                 : meanMs > 18
@@ -2170,7 +1786,7 @@ async function pollLoop(now = performance.now()) {
                   : "insp.timingOnBeat";
             $("insp-timing-mean").textContent = t("insp.timingMean", {
               val: `${meanMs >= 0 ? "+" : ""}${meanMs.toFixed(0)}`,
-              dir: t(dirKey),
+              dir: t(timingDirKey),
               n: ins.onset_count,
             });
           } else {
@@ -2179,106 +1795,125 @@ async function pollLoop(now = performance.now()) {
             $("insp-timing-mean").textContent = t("insp.timingIdle");
           }
         }
-      } else if (appMode === "looper") {
-        const lesson = await invoke<LessonStateSnapshot>("get_lesson_state");
-        drawCorridorCanvas(
-          "looper-canvas",
-          looperActiveSpec,
-          looperActiveRoot,
-          lesson,
-          tSnap.center_midi,
-          false
-        );
-
-        const ov = $("looper-overlay");
-        if (lesson.stage === "Contextualize") {
-          ov.classList.remove("hidden");
-          $("looper-overlay-title").textContent = t("ov.listenChord");
-          $("looper-overlay-sub").textContent = t("ov.keySub", { key: midiToName(looperActiveRoot) });
-        } else if (lesson.stage === "AudiateBreathe") {
-          ov.classList.remove("hidden");
-          $("looper-overlay-title").textContent = t("ov.breatheB");
-          $("looper-overlay-sub").textContent = t("ov.beatSub", {
-            i: lesson.breath_beat_num,
-            n: lesson.breath_beats,
-          });
-        } else {
-          ov.classList.add("hidden");
-        }
-
-        if (lesson.stage === "Review" && looperLastStage !== "Review") {
-          if (lesson.feedback) {
-            looperFeedback = lesson.feedback;
-            $("looper-fb-headline").textContent = localizeHeadline(lesson.feedback.headline);
-            $("looper-fb-corr").textContent = `${Math.round(lesson.feedback.corridor_percent)}%`;
-            $("looper-fb-cents").textContent =
-              lesson.feedback.evaluated_frames > 0
-                ? `±${lesson.feedback.mean_abs_cents.toFixed(0)} c`
-                : "--";
-          }
-          if (looperRunning && looperContinuous) {
-            if (looperTimerId !== null) clearTimeout(looperTimerId);
-            looperTimerId = window.setTimeout(() => {
-              looperTimerId = null;
-              if (appMode === "looper" && looperRunning) triggerLooperRun();
-            }, 650);
-          }
-        }
-        looperLastStage = lesson.stage;
       }
-    } catch {
-      // Ignore transient poll errors
+    } else if (modeAtStart === "looper") {
+      const lessonRes = await safeInvoke<LessonStateSnapshot>("get_lesson_state", undefined, {
+        silent: true,
+      });
+      if (!lessonRes.ok || !engineRunning || viewEpoch !== epochAtStart || appMode !== "looper") {
+        schedulePoll();
+        return;
+      }
+      const lesson = lessonRes.data;
+      drawCorridorCanvas({
+        canvas: $<HTMLCanvasElement>("looper-canvas"),
+        spec: looperActiveSpec,
+        root: looperActiveRoot,
+        lesson,
+        liveCenterMidi: tSnap.center_midi,
+        hideTraceNow: false,
+        profile: latestProfile,
+        higherLabel: t("canvas.higher"),
+        lowerLabel: t("canvas.lower"),
+      });
+
+      const ov = $("looper-overlay");
+      if (lesson.stage === "Contextualize") {
+        ov.classList.remove("hidden");
+        $("looper-overlay-title").textContent = t("ov.listenChord");
+        $("looper-overlay-sub").textContent = t("ov.keySub", {
+          key: midiToName(looperActiveRoot),
+        });
+      } else if (lesson.stage === "AudiateBreathe") {
+        ov.classList.remove("hidden");
+        $("looper-overlay-title").textContent = t("ov.breatheB");
+        $("looper-overlay-sub").textContent = t("ov.beatSub", {
+          i: lesson.breath_beat_num,
+          n: lesson.breath_beats,
+        });
+      } else {
+        ov.classList.add("hidden");
+      }
+
+      if (lesson.stage === "Review" && looperLastStage !== "Review") {
+        if (lesson.feedback) {
+          looperFeedback = lesson.feedback;
+          $("looper-fb-headline").textContent = localizeHeadline(lesson.feedback.headline);
+          $("looper-fb-corr").textContent = `${Math.round(lesson.feedback.corridor_percent)}%`;
+          $("looper-fb-cents").textContent =
+            lesson.feedback.evaluated_frames > 0
+              ? `±${lesson.feedback.mean_abs_cents.toFixed(0)} c`
+              : "--";
+        }
+        if (looperRunning && looperContinuous) {
+          if (looperTimerId !== null) clearTimeout(looperTimerId);
+          looperTimerId = window.setTimeout(() => {
+            looperTimerId = null;
+            if (appMode === "looper" && looperRunning) void triggerLooperRun();
+          }, 650);
+        }
+      }
+      looperLastStage = lesson.stage;
     }
   } else if (!engineRunning && dirtyStaticCanvas) {
     dirtyStaticCanvas = false;
     if (appMode === "setup" && currentStep === 7) {
-      drawRangeMap(latestProfile, null);
-    } else if (appMode === "studio" && selectedExercise) {
-      const emptyLesson: LessonStateSnapshot = {
-        stage: "Idle",
-        exercise_id: null,
-        root_midi: activeChromaticStep().root_midi,
-        bpm: studioBpm,
-        context_beats: 2,
-        breath_beats: studioBreathBeats,
-        sing_beats: selectedExercise.sing_beats,
-        elapsed_beats: 0,
-        sing_beat: -4,
-        breath_beat_num: 0,
-        trace: [],
-        feedback: null,
-      };
-      drawCorridorCanvas(
-        "pitch-canvas",
-        selectedExercise,
-        activeChromaticStep().root_midi,
-        emptyLesson,
+      drawRangeMap(
+        $<HTMLCanvasElement>("range-map-canvas"),
+        latestProfile,
         null,
-        false
+        currentLang,
+        t("s8.emptyMap")
       );
+    } else if (appMode === "studio" && selectedExercise) {
+      const root = activeChromaticStep().root_midi;
+      drawCorridorCanvas({
+        canvas: $<HTMLCanvasElement>("pitch-canvas"),
+        spec: selectedExercise,
+        root,
+        lesson: makeEmptyLesson(root, studioBpm, studioBreathBeats, selectedExercise.sing_beats),
+        liveCenterMidi: null,
+        hideTraceNow: false,
+        profile: latestProfile,
+        higherLabel: t("canvas.higher"),
+        lowerLabel: t("canvas.lower"),
+      });
+    } else if (appMode === "looper" && looperActiveSpec) {
+      drawCorridorCanvas({
+        canvas: $<HTMLCanvasElement>("looper-canvas"),
+        spec: looperActiveSpec,
+        root: looperActiveRoot,
+        lesson: makeEmptyLesson(looperActiveRoot, looperBpm, 2, looperActiveSpec.sing_beats),
+        liveCenterMidi: null,
+        hideTraceNow: false,
+        profile: latestProfile,
+        higherLabel: t("canvas.higher"),
+        lowerLabel: t("canvas.lower"),
+      });
     }
   }
-  requestAnimationFrame(pollLoop);
+
+  schedulePoll();
 }
 
 // =========================================================================
-// WIRE EVENTS
+// WIRE EVENTS & RESIZE OBSERVER
 // =========================================================================
-function wireEvents() {
-  $("lang-en").addEventListener("click", () => setLanguage("en"));
-  $("lang-es").addEventListener("click", () => setLanguage("es"));
-  $("exp-beginner").addEventListener("click", () => setExperienceMode("beginner"));
-  $("exp-studio").addEventListener("click", () => setExperienceMode("studio"));
-  $("btn-open-setup").addEventListener("click", () => setAppMode("setup"));
+function wireEvents(): void {
+  $("lang-en").addEventListener("click", () => void setLanguage("en"));
+  $("lang-es").addEventListener("click", () => void setLanguage("es"));
+  $("exp-beginner").addEventListener("click", () => void setExperienceMode("beginner"));
+  $("exp-studio").addEventListener("click", () => void setExperienceMode("studio"));
+  $("btn-open-setup").addEventListener("click", () => void setAppMode("setup"));
 
-  $("mode-studio").addEventListener("click", () => setAppMode("studio"));
-  $("mode-looper").addEventListener("click", () => setAppMode("looper"));
-  $("mode-journal").addEventListener("click", () => setAppMode("journal"));
+  $("mode-studio").addEventListener("click", () => void setAppMode("studio"));
+  $("mode-looper").addEventListener("click", () => void setAppMode("looper"));
+  $("mode-journal").addEventListener("click", () => void setAppMode("journal"));
 
-  $("btn-quick-connect").addEventListener("click", () => startEngine(true));
-  $("btn-quick-change").addEventListener("click", () => {
-    setAppMode("setup");
-    goToStep(0);
+  $("btn-quick-connect").addEventListener("click", () => void startEngine(true));
+  $("btn-quick-change").addEventListener("click", async () => {
+    await setAppMode("setup");
+    await goToStep(0);
   });
   $("btn-disconnect-reconnect").addEventListener("click", async () => {
     await refreshDevices();
@@ -2288,48 +1923,69 @@ function wireEvents() {
     await setAppMode("setup");
     await goToStep(0);
   });
-  window.addEventListener("resize", () => {
-    dirtyStaticCanvas = true;
+
+  window.addEventListener("resize", markStaticCanvasDirty);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) schedulePoll();
   });
 
-  $("btn-guided-start").addEventListener("click", startGuidedSession);
-  $("btn-guided-next").addEventListener("click", advanceGuidedExercise);
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => markStaticCanvasDirty());
+    document.querySelectorAll(".canvas-shell").forEach((el) => ro.observe(el));
+    ro.observe($("range-map-canvas"));
+  }
 
-  $("btn-refresh-devices").addEventListener("click", refreshDevices);
-  $("btn-start-engine").addEventListener("click", () => startEngine(true));
+  $("btn-guided-start").addEventListener("click", () => void startGuidedSession());
+  $("btn-guided-next").addEventListener("click", () => void advanceGuidedExercise());
+
+  $("btn-refresh-devices").addEventListener("click", () => void refreshDevices());
+  $("btn-start-engine").addEventListener("click", () => void startEngine(true));
   $("btn-step1-chord").addEventListener("click", () => {
-    if (engineRunning) invoke("play_i_chord", { rootMidi: 60, durationBeats: 2.0, bpm: 92.0 });
+    if (engineRunning) {
+      void safeInvoke("play_i_chord", { rootMidi: 60, durationBeats: 2.0, bpm: 92.0 });
+    }
   });
 
   $("btn-cal-noise").addEventListener("click", async () => {
     if (!engineRunning) return;
     lastNoiseFloorKey = "";
     const el = $("res-noise");
-    el.classList.remove("hidden");
     el.className = "result-banner";
     el.textContent = t("s2.measuring");
-    await invoke("start_noise_floor_calibration");
+    await safeInvoke("start_noise_floor_calibration");
   });
 
-  $<HTMLInputElement>("slider-gate").addEventListener("input", async (e) => {
-    noiseGateDbfs = parseFloat((e.target as HTMLInputElement).value);
+  const persistNoiseGate = () => {
+    if (gatePersistTimer !== null) {
+      clearTimeout(gatePersistTimer);
+      gatePersistTimer = null;
+    }
+    if (engineRunning) {
+      void safeInvoke("set_noise_gate", { gateDbfs: noiseGateDbfs });
+    }
+  };
+  const gateSlider = $<HTMLInputElement>("slider-gate");
+  gateSlider.addEventListener("input", () => {
+    noiseGateDbfs = parseFloat(gateSlider.value);
     $("gate-val").textContent = `${noiseGateDbfs.toFixed(1)} dBFS`;
-    if (engineRunning) await invoke("set_noise_gate", { gateDbfs: noiseGateDbfs });
+    if (gatePersistTimer !== null) clearTimeout(gatePersistTimer);
+    gatePersistTimer = window.setTimeout(persistNoiseGate, 150);
   });
+  gateSlider.addEventListener("change", persistNoiseGate);
 
   $("btn-cal-bleed").addEventListener("click", async () => {
     if (!engineRunning) return;
     if (bleedTimerId !== null) clearTimeout(bleedTimerId);
     const el = $("res-bleed");
-    el.classList.remove("hidden");
     el.className = "result-banner";
     el.textContent = t("s3.p1");
-    await invoke("start_bleed_baseline");
+    const baseRes = await safeInvoke("start_bleed_baseline");
+    if (!baseRes.ok) return;
     bleedTimerId = window.setTimeout(async () => {
       bleedTimerId = null;
       if (!engineRunning || appMode !== "setup" || currentStep !== 2) return;
       el.textContent = t("s3.p2");
-      await invoke("run_bleed_playback_test");
+      await safeInvoke("run_bleed_playback_test");
     }, 1150);
   });
 
@@ -2337,28 +1993,27 @@ function wireEvents() {
     if (!engineRunning) return;
     lastLatencyKey = "";
     const el = $("res-latency");
-    el.classList.remove("hidden");
     el.className = "result-banner";
     el.textContent = t("s4.measuring");
-    await invoke("start_latency_chirp_test");
+    await safeInvoke("start_latency_chirp_test");
   });
 
   $("btn-test-mirror").addEventListener("click", () => {
     if (engineRunning) {
-      invoke("replay_vocal_mirror", { durationSecs: 4.0, preferLastPhrase: false });
+      void safeInvoke("replay_vocal_mirror", { durationSecs: 4.0, preferLastPhrase: false });
     }
   });
 
   document.querySelectorAll("#monitor-mode-group .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const mode = btn.getAttribute("data-mode") as "Off" | "ComfortReverbOnly" | "DryAndReverb";
-      setMonitoringMode(mode);
+      const mode = btn.getAttribute("data-mode");
+      if (isMonitoringMode(mode)) void setMonitoringMode(mode);
     });
   });
 
-  $("btn-prof-speaking").addEventListener("click", () => toggleProfilerStage("Speaking"));
-  $("btn-prof-low").addEventListener("click", () => toggleProfilerStage("LowRange"));
-  $("btn-prof-high").addEventListener("click", () => toggleProfilerStage("HighRange"));
+  $("btn-prof-speaking").addEventListener("click", () => void toggleProfilerStage("Speaking"));
+  $("btn-prof-low").addEventListener("click", () => void toggleProfilerStage("LowRange"));
+  $("btn-prof-high").addEventListener("click", () => void toggleProfilerStage("HighRange"));
 
   $("btn-prof-reset").addEventListener("click", async () => {
     latestProfile = null;
@@ -2370,40 +2025,62 @@ function wireEvents() {
     $("stat-speaking").textContent = "--";
     $("stat-range").textContent = "--";
     $("stat-bridge").textContent = "--";
-    if (engineRunning) await invoke("clear_profiler");
-    goToStep(4);
+    await safeInvoke("clear_profiler");
+    await goToStep(4);
   });
 
-  $("btn-enter-studio").addEventListener("click", () => setAppMode("studio"));
+  $("btn-enter-studio").addEventListener("click", () => void setAppMode("studio"));
 
-  const onPassaggioChange = () => {
-    const low = parseFloat($<HTMLInputElement>("slider-pass-low").value);
-    const high = Math.max(low + 1.0, parseFloat($<HTMLInputElement>("slider-pass-high").value));
+  const persistPassaggio = () => {
+    if (passaggioPersistTimer !== null) {
+      clearTimeout(passaggioPersistTimer);
+      passaggioPersistTimer = null;
+    }
+    if (latestProfile) {
+      void safeInvoke("save_vocal_profile", { profile: latestProfile });
+    }
+  };
+  const onPassaggioInput = () => {
+    const lowSlider = $<HTMLInputElement>("slider-pass-low");
+    const highSlider = $<HTMLInputElement>("slider-pass-high");
+    const low = parseFloat(lowSlider.value);
+    const high = Math.max(low + 1.0, parseFloat(highSlider.value));
+    if (parseFloat(highSlider.value) < high) {
+      highSlider.value = high.toFixed(1);
+    }
     $("pass-low-val").textContent = midiToName(low);
     $("pass-high-val").textContent = midiToName(high);
     if (latestProfile) {
       latestProfile.passaggio_low_midi = low;
       latestProfile.passaggio_high_midi = high;
       $("stat-bridge").textContent = `${midiToName(low)} – ${midiToName(high)}`;
-      invoke("save_vocal_profile", { profile: latestProfile });
+      markStaticCanvasDirty();
+      if (passaggioPersistTimer !== null) clearTimeout(passaggioPersistTimer);
+      passaggioPersistTimer = window.setTimeout(persistPassaggio, 150);
     }
   };
-  $<HTMLInputElement>("slider-pass-low").addEventListener("input", onPassaggioChange);
-  $<HTMLInputElement>("slider-pass-high").addEventListener("input", onPassaggioChange);
+  $<HTMLInputElement>("slider-pass-low").addEventListener("input", onPassaggioInput);
+  $<HTMLInputElement>("slider-pass-high").addEventListener("input", onPassaggioInput);
+  $<HTMLInputElement>("slider-pass-low").addEventListener("change", persistPassaggio);
+  $<HTMLInputElement>("slider-pass-high").addEventListener("change", persistPassaggio);
 
   $("btn-audition-bridge").addEventListener("click", () => {
     if (!engineRunning) return;
+    cancelAuditionTimer();
     const low = Math.round(parseFloat($<HTMLInputElement>("slider-pass-low").value));
     const high = Math.round(parseFloat($<HTMLInputElement>("slider-pass-high").value));
-    invoke("play_note_preview", { key: low });
-    setTimeout(() => invoke("play_note_preview", { key: high }), 550);
+    void safeInvoke("play_note_preview", { key: low });
+    auditionTimerId = window.setTimeout(() => {
+      auditionTimerId = null;
+      if (engineRunning) void safeInvoke("play_note_preview", { key: high });
+    }, 550);
   });
 
-  $("btn-prev").addEventListener("click", () => goToStep(currentStep - 1));
-  $("btn-skip").addEventListener("click", () => goToStep(currentStep + 1));
+  $("btn-prev").addEventListener("click", () => void goToStep(currentStep - 1));
+  $("btn-skip").addEventListener("click", () => void goToStep(currentStep + 1));
   $("btn-next").addEventListener("click", () => {
-    if (currentStep < STEP_META.length - 1) goToStep(currentStep + 1);
-    else setAppMode("studio");
+    if (currentStep < STEP_META.length - 1) void goToStep(currentStep + 1);
+    else void setAppMode("studio");
   });
 
   $<HTMLInputElement>("studio-bpm").addEventListener("input", (e) => {
@@ -2421,7 +2098,9 @@ function wireEvents() {
     btn.addEventListener("click", () => {
       studioBreathBeats = Number(btn.getAttribute("data-beats"));
       document.querySelectorAll("#breath-seg .mini-seg-btn").forEach((b) => {
-        b.classList.toggle("active", b === btn);
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-pressed", String(active));
       });
     });
   });
@@ -2433,24 +2112,20 @@ function wireEvents() {
     autoMirror = (e.target as HTMLInputElement).checked;
   });
 
-  $("btn-studio-play").addEventListener("click", () => startActivePhrase(false));
-  $("btn-studio-stop").addEventListener("click", async () => {
-    if (engineRunning) await invoke("stop_exercise_step");
+  $("btn-studio-play").addEventListener("click", () => void startActivePhrase(false));
+  $("btn-studio-stop").addEventListener("click", () => {
+    if (engineRunning) void safeInvoke("stop_exercise_step");
   });
-  $("btn-studio-mirror").addEventListener("click", async () => {
+  $("btn-studio-mirror").addEventListener("click", () => {
     if (!engineRunning || !selectedExercise) return;
-    const singSecs = (selectedExercise.sing_beats * 60.0) / studioBpm;
-    await invoke("replay_vocal_mirror", {
-      durationSecs: Math.max(2.0, Math.min(20.0, singSecs + 0.3)),
-      preferLastPhrase: true,
-    });
+    void replayMirrorForDuration(selectedExercise.sing_beats, studioBpm);
   });
-  $("btn-studio-save-take").addEventListener("click", () => saveCurrentTakeToJournal("studio"));
-  $("btn-key-prev").addEventListener("click", () => stepChromaticKey(-1));
-  $("btn-key-next").addEventListener("click", () => stepChromaticKey(1));
+  $("btn-studio-save-take").addEventListener("click", () => void saveCurrentTakeToJournal("studio"));
+  $("btn-key-prev").addEventListener("click", () => void stepChromaticKey(-1));
+  $("btn-key-next").addEventListener("click", () => void stepChromaticKey(1));
 
-  $("btn-toggle-inspector").addEventListener("click", () => setInspectorOpen(!inspectorOpen));
-  $("btn-close-inspector").addEventListener("click", () => setInspectorOpen(false));
+  $("btn-toggle-inspector").addEventListener("click", () => void setInspectorOpen(!inspectorOpen));
+  $("btn-close-inspector").addEventListener("click", () => void setInspectorOpen(false));
   $("btn-insp-tab-lpc").addEventListener("click", () => {
     inspectorResTab = "lpc";
     $("btn-insp-tab-lpc").classList.add("active");
@@ -2464,137 +2139,166 @@ function wireEvents() {
     $("btn-insp-tab-lpc").classList.remove("active");
     $("spec-canvas").classList.remove("hidden");
     $("formant-canvas").classList.add("hidden");
-    drawSpectrogramCanvas();
+    drawSpectrogramCanvas($<HTMLCanvasElement>("spec-canvas"), spectrogramHistory);
   });
 
-  $("btn-drone-toggle").addEventListener("click", () => applyDroneConfig(!droneEnabled));
+  $("btn-drone-toggle").addEventListener("click", () => void applyDroneConfig(!droneEnabled));
   $("btn-drone-prev").addEventListener("click", () => {
     droneRootMidi = Math.max(36, droneRootMidi - 1);
+    dronePitchHistory.length = 0;
     $("drone-root-val").textContent = midiToName(droneRootMidi);
-    if (droneEnabled) applyDroneConfig(true);
+    if (droneEnabled) void applyDroneConfig(true);
   });
   $("btn-drone-next").addEventListener("click", () => {
     droneRootMidi = Math.min(72, droneRootMidi + 1);
+    dronePitchHistory.length = 0;
     $("drone-root-val").textContent = midiToName(droneRootMidi);
-    if (droneEnabled) applyDroneConfig(true);
+    if (droneEnabled) void applyDroneConfig(true);
   });
   document.querySelectorAll("#drone-voicing-seg .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      droneVoicing = btn.getAttribute("data-voicing") as "WarmFifth" | "Tanpura" | "OctaveRoot";
+      const v = btn.getAttribute("data-voicing");
+      if (!isDroneVoicing(v)) return;
+      droneVoicing = v;
       document.querySelectorAll("#drone-voicing-seg .seg-btn").forEach((b) => {
-        b.classList.toggle("active", b === btn);
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-pressed", String(active));
       });
-      if (droneEnabled) applyDroneConfig(true);
+      if (droneEnabled) void applyDroneConfig(true);
     });
   });
-  $<HTMLInputElement>("drone-gain").addEventListener("input", (e) => {
-    const pct = parseInt((e.target as HTMLInputElement).value, 10);
+
+  const applyDroneGain = () => {
+    if (droneGainTimer !== null) {
+      clearTimeout(droneGainTimer);
+      droneGainTimer = null;
+    }
+    if (droneEnabled) void applyDroneConfig(true);
+  };
+  const droneGainSlider = $<HTMLInputElement>("drone-gain");
+  droneGainSlider.addEventListener("input", () => {
+    const pct = parseInt(droneGainSlider.value, 10);
     droneGain = pct / 100.0;
     $("drone-gain-val").textContent = `${pct}%`;
-    if (droneEnabled) applyDroneConfig(true);
+    if (droneEnabled) {
+      if (droneGainTimer !== null) clearTimeout(droneGainTimer);
+      droneGainTimer = window.setTimeout(applyDroneGain, 150);
+    }
   });
+  droneGainSlider.addEventListener("change", applyDroneGain);
 
   $<HTMLInputElement>("input-pack-file").addEventListener("change", async (e) => {
-    const file = (e.target as HTMLInputElement).files?.[0];
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
     if (!file) return;
     try {
       const jsonText = await file.text();
-      const pack = await invoke<ExercisePack>("import_exercise_pack", { jsonText });
-      await loadExercises();
-      setStatus(t("pack.loaded", { name: pack.name, n: pack.exercises.length }));
+      const res = await safeInvoke<ExercisePack>("import_exercise_pack", { jsonText });
+      if (res.ok) {
+        await loadExercises();
+        setStatus(t("pack.loaded", { name: res.data.name, n: res.data.exercises.length }));
+      }
     } catch (err) {
       setStatus(`${err}`);
     } finally {
-      (e.target as HTMLInputElement).value = "";
+      input.value = "";
     }
   });
+
+  // Save pack template via Tauri backend (reliable in WKWebView/macOS/iOS/WebKitGTK)
   $("btn-pack-template").addEventListener("click", async () => {
-    const json = await invoke<string>("get_exercise_pack_template");
-    const blob = new Blob([json], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "cowssitura-pack-template.json";
-    a.click();
-    URL.revokeObjectURL(url);
+    const res = await safeInvoke<string>("save_exercise_pack_template");
+    if (res.ok) {
+      setStatus(t("pack.templateSaved", { path: res.data }));
+    }
   });
-  $("btn-reset-hist").addEventListener("click", async () => {
-    if (engineRunning) await invoke("reset_inspector_histogram");
+
+  $("btn-reset-hist").addEventListener("click", () => {
+    if (engineRunning) void safeInvoke("reset_inspector_histogram");
   });
 
   $<HTMLInputElement>("input-midi-file").addEventListener("change", async (e) => {
-    const file = (e.target as HTMLInputElement).files?.[0];
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
     if (!file) return;
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
       const ext = file.name.split(".").pop()?.toLowerCase() ?? "mid";
-      const imported = await invoke<MelodyPhrase>("import_phrase_file", {
+      const res = await safeInvoke<MelodyPhrase>("import_phrase_file", {
         title: file.name.replace(/\.(mid|midi|musicxml|xml)$/i, ""),
         ext,
         bytes: Array.from(buf),
       });
-      await loadMelodyPhrases();
-      await selectMelodyPhrase(imported);
+      if (res.ok) {
+        await loadMelodyPhrases();
+        await selectMelodyPhrase(res.data);
+      }
     } catch (err) {
       setStatus(`${err}`);
     } finally {
-      (e.target as HTMLInputElement).value = "";
+      input.value = "";
     }
   });
 
   $<HTMLSelectElement>("loop-start-bar").addEventListener("change", (e) => {
     looperStartBar = Number((e.target as HTMLSelectElement).value);
     if (looperEndBar < looperStartBar) looperEndBar = looperStartBar;
-    updateLooperPreview();
+    void updateLooperPreview();
   });
   $<HTMLSelectElement>("loop-end-bar").addEventListener("change", (e) => {
     looperEndBar = Number((e.target as HTMLSelectElement).value);
-    updateLooperPreview();
+    void updateLooperPreview();
   });
   $<HTMLInputElement>("looper-guide-fader").addEventListener("input", (e) => {
     const pct = parseInt((e.target as HTMLInputElement).value, 10);
     looperGuideLevel = pct / 100.0;
     $("looper-guide-val").textContent = `${pct}%`;
-    updateLooperPreview();
+    // Update label locally without firing a redundant backend preview_melody_slice call
+    updateLooperSubLabel();
   });
   $<HTMLInputElement>("looper-bpm").addEventListener("input", (e) => {
     looperBpm = parseInt((e.target as HTMLInputElement).value, 10);
     $("looper-bpm-val").textContent = `${looperBpm} BPM`;
   });
-  $<HTMLInputElement>("looper-transpose").addEventListener("input", (e) => {
-    looperTranspose = parseInt((e.target as HTMLInputElement).value, 10);
+  const transposeSlider = $<HTMLInputElement>("looper-transpose");
+  const scheduleTransposePreview = () => {
+    if (transposePreviewTimer !== null) clearTimeout(transposePreviewTimer);
+    transposePreviewTimer = window.setTimeout(() => {
+      transposePreviewTimer = null;
+      void updateLooperPreview();
+    }, 120);
+  };
+  transposeSlider.addEventListener("input", () => {
+    looperTranspose = parseInt(transposeSlider.value, 10);
     $("looper-transpose-val").textContent = `${looperTranspose >= 0 ? "+" : ""}${looperTranspose} st`;
-    updateLooperPreview();
+    scheduleTransposePreview();
   });
+  transposeSlider.addEventListener("change", () => {
+    if (transposePreviewTimer !== null) {
+      clearTimeout(transposePreviewTimer);
+      transposePreviewTimer = null;
+    }
+    void updateLooperPreview();
+  });
+
   $<HTMLInputElement>("toggle-looper-repeat").addEventListener("change", (e) => {
     looperContinuous = (e.target as HTMLInputElement).checked;
   });
 
-  $("btn-looper-play").addEventListener("click", triggerLooperRun);
-  $("btn-looper-stop").addEventListener("click", async () => {
-    looperRunning = false;
-    if (looperTimerId !== null) {
-      clearTimeout(looperTimerId);
-      looperTimerId = null;
-    }
-    if (engineRunning) await invoke("stop_exercise_step");
+  $("btn-looper-play").addEventListener("click", () => void triggerLooperRun());
+  $("btn-looper-stop").addEventListener("click", () => {
+    stopLooperTimer();
+    if (engineRunning) void safeInvoke("stop_exercise_step");
   });
-  $("btn-looper-mirror").addEventListener("click", async () => {
+  $("btn-looper-mirror").addEventListener("click", () => {
     if (!engineRunning || !looperActiveSpec) return;
-    looperRunning = false;
-    if (looperTimerId !== null) {
-      clearTimeout(looperTimerId);
-      looperTimerId = null;
-    }
-    const singSecs = (looperActiveSpec.sing_beats * 60.0) / looperBpm;
-    await invoke("replay_vocal_mirror", {
-      durationSecs: Math.max(2.0, Math.min(25.0, singSecs + 0.3)),
-      preferLastPhrase: true,
-    });
+    stopLooperTimer();
+    void replayMirrorForDuration(looperActiveSpec.sing_beats, looperBpm);
   });
-  $("btn-looper-save").addEventListener("click", () => saveCurrentTakeToJournal("looper"));
+  $("btn-looper-save").addEventListener("click", () => void saveCurrentTakeToJournal("looper"));
 
-  $("btn-journal-refresh").addEventListener("click", refreshJournalUI);
+  $("btn-journal-refresh").addEventListener("click", () => void refreshJournalUI());
 
   window.addEventListener("keydown", (e) => {
     if (
@@ -2606,44 +2310,44 @@ function wireEvents() {
       return;
     }
     if (appMode === "setup") {
-      if (e.key === "ArrowRight" && currentStep < STEP_META.length - 1 && (currentStep > 0 || engineRunning)) {
-        goToStep(currentStep + 1);
+      if (
+        e.key === "ArrowRight" &&
+        currentStep < STEP_META.length - 1 &&
+        (currentStep > 0 || engineRunning)
+      ) {
+        void goToStep(currentStep + 1);
       } else if (e.key === "ArrowLeft" && currentStep > 0) {
-        goToStep(currentStep - 1);
+        void goToStep(currentStep - 1);
       } else if (e.code === "Space" && engineRunning) {
         e.preventDefault();
-        invoke("play_i_chord", { rootMidi: 60, durationBeats: 2.0, bpm: 92.0 });
+        void safeInvoke("play_i_chord", { rootMidi: 60, durationBeats: 2.0, bpm: 92.0 });
       } else if (e.key.toLowerCase() === "m" && engineRunning) {
-        invoke("replay_vocal_mirror", { durationSecs: 4.0, preferLastPhrase: false });
+        void safeInvoke("replay_vocal_mirror", { durationSecs: 4.0, preferLastPhrase: false });
       }
     } else if (appMode === "studio") {
       if (e.code === "Space") {
         e.preventDefault();
-        startActivePhrase(false);
+        void startActivePhrase(false);
       } else if (e.key === "Escape" && engineRunning) {
-        invoke("stop_exercise_step");
+        void safeInvoke("stop_exercise_step");
       } else if (e.key.toLowerCase() === "m") {
         $("btn-studio-mirror").click();
       } else if (e.key.toLowerCase() === "d") {
-        applyDroneConfig(!droneEnabled);
+        void applyDroneConfig(!droneEnabled);
       } else if (e.key.toLowerCase() === "i" && !isBeginner()) {
-        setInspectorOpen(!inspectorOpen);
+        void setInspectorOpen(!inspectorOpen);
       } else if (e.key === "ArrowRight") {
-        stepChromaticKey(1);
+        void stepChromaticKey(1);
       } else if (e.key === "ArrowLeft") {
-        stepChromaticKey(-1);
+        void stepChromaticKey(-1);
       }
     } else if (appMode === "looper") {
       if (e.code === "Space") {
         e.preventDefault();
-        triggerLooperRun();
+        void triggerLooperRun();
       } else if (e.key === "Escape") {
-        looperRunning = false;
-        if (looperTimerId !== null) {
-          clearTimeout(looperTimerId);
-          looperTimerId = null;
-        }
-        if (engineRunning) invoke("stop_exercise_step");
+        stopLooperTimer();
+        if (engineRunning) void safeInvoke("stop_exercise_step");
       } else if (e.key.toLowerCase() === "m") {
         $("btn-looper-mirror").click();
       }
@@ -2654,24 +2358,20 @@ function wireEvents() {
 window.addEventListener("DOMContentLoaded", async () => {
   wireEvents();
 
-  try {
-    const [savedCal, savedProf] = await Promise.all([
-      invoke<CalibrationProfile | null>("load_saved_calibration"),
-      invoke<VocalProfile | null>("load_saved_profile"),
-    ]);
-    if (savedCal) {
-      savedCalibration = savedCal;
-      noiseGateDbfs = savedCal.noise_gate_dbfs;
-      dryMonitorAllowed = savedCal.dry_monitor_allowed;
-      currentMonitorMode = savedCal.comfort_reverb_enabled ? "ComfortReverbOnly" : "Off";
-      $<HTMLInputElement>("slider-gate").value = noiseGateDbfs.toFixed(1);
-      $("gate-val").textContent = `${noiseGateDbfs.toFixed(1)} dBFS`;
-    }
-    if (savedProf) {
-      latestProfile = savedProf;
-    }
-  } catch {
-    // First-time launch
+  const [calRes, profRes] = await Promise.all([
+    safeInvoke<CalibrationProfile | null>("load_saved_calibration", undefined, { silent: true }),
+    safeInvoke<VocalProfile | null>("load_saved_profile", undefined, { silent: true }),
+  ]);
+  if (calRes.ok && calRes.data) {
+    savedCalibration = calRes.data;
+    noiseGateDbfs = calRes.data.noise_gate_dbfs;
+    dryMonitorAllowed = calRes.data.dry_monitor_allowed;
+    currentMonitorMode = calRes.data.comfort_reverb_enabled ? "ComfortReverbOnly" : "Off";
+    $<HTMLInputElement>("slider-gate").value = noiseGateDbfs.toFixed(1);
+    $("gate-val").textContent = `${noiseGateDbfs.toFixed(1)} dBFS`;
+  }
+  if (profRes.ok && profRes.data) {
+    latestProfile = profRes.data;
   }
 
   await refreshDevices();
@@ -2683,5 +2383,5 @@ window.addEventListener("DOMContentLoaded", async () => {
     await setAppMode("setup");
   }
 
-  requestAnimationFrame(pollLoop);
+  schedulePoll();
 });

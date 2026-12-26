@@ -42,14 +42,20 @@ impl MelodyPhrase {
         transpose_semitones: i32,
     ) -> (ExerciseSpec, i32) {
         let s_bar = start_bar.clamp(1, self.total_bars.max(1));
-        let e_bar = end_bar.clamp(s_bar, (s_bar + 3).min(self.total_bars.max(s_bar)));
+        let e_bar = end_bar.clamp(
+            s_bar,
+            s_bar.saturating_add(3).min(self.total_bars.max(s_bar)),
+        );
         let bpb = self.beats_per_bar.max(1) as f32;
 
         let win_start_beat = (s_bar - 1) as f32 * bpb;
         let win_end_beat = e_bar as f32 * bpb;
         let loop_beats = (win_end_beat - win_start_beat).max(bpb);
 
-        let root_midi = (self.root_midi + transpose_semitones).clamp(36, 84);
+        let root_midi = self
+            .root_midi
+            .saturating_add(transpose_semitones)
+            .clamp(36, 84);
 
         let mut segments = Vec::new();
         for note in &self.notes {
@@ -57,10 +63,16 @@ impl MelodyPhrase {
             if n_end <= win_start_beat + 1e-3 || note.start_beat >= win_end_beat - 1e-3 {
                 continue;
             }
-            let clipped_start = note.start_beat.max(win_start_beat) - win_start_beat;
-            let clipped_end = n_end.min(win_end_beat) - win_start_beat;
-            let dur = (clipped_end - clipped_start).max(0.15);
-            let shifted_midi = (note.midi_note + transpose_semitones).clamp(36, 96);
+            let clipped_start = (note.start_beat.max(win_start_beat) - win_start_beat)
+                .clamp(0.0, loop_beats);
+            let clipped_end =
+                (n_end.min(win_end_beat) - win_start_beat).clamp(clipped_start, loop_beats);
+            let max_dur = (loop_beats - clipped_start).max(0.05);
+            let dur = (clipped_end - clipped_start).clamp(0.05, max_dur);
+            let shifted_midi = note
+                .midi_note
+                .saturating_add(transpose_semitones)
+                .clamp(36, 96);
             let semi_offset = (shifted_midi - root_midi) as f32;
 
             segments.push(TargetSegment {
@@ -185,7 +197,10 @@ pub fn parse_smf_bytes(bytes: &[u8], title: String) -> Result<MelodyPhrase, Stri
         return Err("Invalid MIDI file: missing MThd header".into());
     }
     let header_len = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-    if header_len < 6 || 8 + header_len > bytes.len() {
+    let Some(header_end) = 8usize.checked_add(header_len) else {
+        return Err("Invalid MIDI header length".into());
+    };
+    if header_len < 6 || header_end > bytes.len() {
         return Err("Invalid MIDI header length".into());
     }
     let _format = u16::from_be_bytes([bytes[8], bytes[9]]);
@@ -196,13 +211,14 @@ pub fn parse_smf_bytes(bytes: &[u8], title: String) -> Result<MelodyPhrase, Stri
     }
     let tpq = division as f32;
 
-    let mut pos = 8 + header_len;
+    let mut pos = header_end;
     let mut detected_bpm = 96.0_f32;
+    let mut seen_tempo = false;
     let mut beats_per_bar: u32 = 4;
     let mut best_track_notes: Vec<MidiMelodyNote> = Vec::new();
 
     for _ in 0..num_tracks {
-        if pos + 8 > bytes.len() {
+        if pos.saturating_add(8) > bytes.len() {
             break;
         }
         if &bytes[pos..pos + 4] != b"MTrk" {
@@ -211,20 +227,20 @@ pub fn parse_smf_bytes(bytes: &[u8], title: String) -> Result<MelodyPhrase, Stri
         let track_len =
             u32::from_be_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]])
                 as usize;
-        pos += 8;
-        let track_end = (pos + track_len).min(bytes.len());
+        pos = pos.saturating_add(8);
+        let track_end = pos.saturating_add(track_len).min(bytes.len());
 
         let mut cur = pos;
         let mut tick: u64 = 0;
         let mut running_status: u8 = 0;
-        let mut active_notes: Vec<(i32, u64)> = Vec::new();
+        let mut active_notes: Vec<(u8, i32, u64)> = Vec::new();
         let mut notes: Vec<MidiMelodyNote> = Vec::new();
 
         while cur < track_end {
             let Some((delta, next_cur)) = read_vlq(bytes, cur, track_end) else {
                 break;
             };
-            tick += delta as u64;
+            tick = tick.saturating_add(delta as u64);
             cur = next_cur;
             if cur >= track_end {
                 break;
@@ -253,34 +269,37 @@ pub fn parse_smf_bytes(bytes: &[u8], title: String) -> Result<MelodyPhrase, Stri
                         break;
                     };
                     cur = after_len;
-                    if meta_type == 0x51 && len == 3 && cur + 3 <= track_end {
+                    if meta_type == 0x51 && len == 3 && cur.saturating_add(3) <= track_end {
                         let us_per_q = ((bytes[cur] as u32) << 16)
                             | ((bytes[cur + 1] as u32) << 8)
                             | (bytes[cur + 2] as u32);
-                        if us_per_q > 0 {
+                        if us_per_q > 0 && !seen_tempo {
                             detected_bpm = (60_000_000.0 / us_per_q as f32).clamp(45.0, 180.0);
+                            seen_tempo = true;
                         }
-                    } else if meta_type == 0x58 && len >= 2 && cur + 2 <= track_end {
+                    } else if meta_type == 0x58 && len >= 2 && cur.saturating_add(2) <= track_end {
                         let numer = bytes[cur] as u32;
                         let denom_pow = bytes[cur + 1];
-                        if denom_pow == 2 {
-                            beats_per_bar = numer.clamp(2, 12);
+                        if denom_pow <= 5 && numer > 0 {
+                            let denom = (1_u32 << denom_pow) as f32;
+                            let q_per_bar = (numer as f32 * 4.0 / denom).round() as u32;
+                            beats_per_bar = q_per_bar.clamp(2, 12);
                         }
                     }
-                    cur = (cur + len as usize).min(track_end);
+                    cur = cur.saturating_add(len as usize).min(track_end);
                 }
                 0xF0 | 0xF7 => {
                     // SysEx
                     let Some((len, after_len)) = read_vlq(bytes, cur, track_end) else {
                         break;
                     };
-                    cur = (after_len + len as usize).min(track_end);
+                    cur = after_len.saturating_add(len as usize).min(track_end);
                 }
                 0x80..=0xEF => {
                     let kind = status & 0xF0;
                     let ch = status & 0x0F;
                     let data_bytes = if kind == 0xC0 || kind == 0xD0 { 1 } else { 2 };
-                    if cur + data_bytes > track_end {
+                    if cur.saturating_add(data_bytes) > track_end {
                         break;
                     }
                     let d1 = bytes[cur];
@@ -293,10 +312,13 @@ pub fn parse_smf_bytes(bytes: &[u8], title: String) -> Result<MelodyPhrase, Stri
                     }
 
                     if kind == 0x90 && d2 > 0 {
-                        active_notes.push((d1 as i32, tick));
+                        active_notes.push((ch, d1 as i32, tick));
                     } else if kind == 0x80 || (kind == 0x90 && d2 == 0) {
-                        if let Some(idx) = active_notes.iter().position(|&(k, _)| k == d1 as i32) {
-                            let (key, start_tick) = active_notes.remove(idx);
+                        if let Some(idx) = active_notes
+                            .iter()
+                            .position(|&(c, k, _)| c == ch && k == d1 as i32)
+                        {
+                            let (_, key, start_tick) = active_notes.remove(idx);
                             let dur_ticks = tick.saturating_sub(start_tick).max(1);
                             notes.push(MidiMelodyNote {
                                 start_beat: start_tick as f32 / tpq,
@@ -310,7 +332,7 @@ pub fn parse_smf_bytes(bytes: &[u8], title: String) -> Result<MelodyPhrase, Stri
             }
         }
 
-        for (key, start_tick) in active_notes {
+        for (_, key, start_tick) in active_notes {
             if tick > start_tick {
                 let dur_ticks = tick.saturating_sub(start_tick).max(1);
                 notes.push(MidiMelodyNote {
@@ -331,36 +353,46 @@ pub fn parse_smf_bytes(bytes: &[u8], title: String) -> Result<MelodyPhrase, Stri
         return Err("No melodic notes found in MIDI file.".into());
     }
 
-    best_track_notes.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+    // Monophonic skyline reduction: sort by start_beat ascending, then highest pitch first,
+    // keep only the top voice on simultaneous attacks, and trim overlapping durations.
+    best_track_notes.sort_by(|a, b| {
+        a.start_beat
+            .total_cmp(&b.start_beat)
+            .then_with(|| b.midi_note.cmp(&a.midi_note))
+    });
+    let mut mono_notes: Vec<MidiMelodyNote> = Vec::with_capacity(best_track_notes.len());
+    for note in best_track_notes {
+        if let Some(prev) = mono_notes.last_mut() {
+            if (note.start_beat - prev.start_beat).abs() <= 0.05 {
+                // Simultaneous chord tone: keep the higher pitch already pushed first.
+                continue;
+            }
+            let prev_end = prev.start_beat + prev.duration_beats;
+            if prev_end > note.start_beat {
+                prev.duration_beats = (note.start_beat - prev.start_beat).max(0.05);
+            }
+        }
+        mono_notes.push(note);
+    }
 
-    // Normalize leading silence only if melody starts after many empty bars? Keep musical bar alignment!
-    let max_beat = best_track_notes
+    let max_beat = mono_notes
         .iter()
         .map(|n| n.start_beat + n.duration_beats)
-        .fold(4.0_f32, f32::max);
+        .fold(beats_per_bar as f32, f32::max);
     let total_bars = ((max_beat / beats_per_bar as f32).ceil() as u32).clamp(1, 64);
 
-    // Estimate root from lowest/first note clamped to vocal center
-    let root_midi = best_track_notes[0].midi_note.clamp(40, 76);
+    // Estimate root from first note clamped to vocal center
+    let root_midi = mono_notes[0].midi_note.clamp(40, 76);
 
     Ok(MelodyPhrase {
-        id: format!("custom-{:08x}", fnv1a_32(bytes)),
+        id: format!("custom-{:08x}", crate::fnv1a_32(bytes)),
         title,
         default_bpm: detected_bpm,
         beats_per_bar,
         total_bars,
         root_midi,
-        notes: best_track_notes,
+        notes: mono_notes,
     })
-}
-
-fn fnv1a_32(bytes: &[u8]) -> u32 {
-    let mut hash = 0x811c_9dc5_u32;
-    for &b in bytes {
-        hash ^= b as u32;
-        hash = hash.wrapping_mul(0x0100_0193);
-    }
-    hash
 }
 
 fn read_vlq(bytes: &[u8], mut cur: usize, end: usize) -> Option<(u32, usize)> {
@@ -376,5 +408,6 @@ fn read_vlq(bytes: &[u8], mut cur: usize, end: usize) -> Option<(u32, usize)> {
             return Some((val, cur));
         }
     }
-    Some((val, cur))
+    // Malformed VLQ with > 4 continuation bytes
+    None
 }

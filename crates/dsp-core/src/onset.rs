@@ -73,27 +73,39 @@ pub struct OnsetFrameState {
     pub scoop_measurement: Option<ScoopMeasurement>,
 }
 
+const MAX_SCOOP_SAMPLES: usize = 64;
+
 /// Tracks voiced vowel onsets, onset grace window, and scoop distance.
+/// Zero heap allocations after construction.
 pub struct OnsetTracker {
     config: OnsetConfig,
     is_voiced: bool,
     below_release_since: Option<u64>,
     current_onset_sample: Option<u64>,
-    attack_pitches: Vec<f32>,
-    settled_pitches: Vec<f32>,
+    attack_pitches: [f32; MAX_SCOOP_SAMPLES],
+    attack_len: usize,
+    settled_pitches: [f32; MAX_SCOOP_SAMPLES],
+    settled_len: usize,
     scoop_emitted: bool,
     last_midi: Option<f32>,
 }
 
 impl OnsetTracker {
-    pub fn new(config: OnsetConfig) -> Self {
+    pub fn new(mut config: OnsetConfig) -> Self {
+        if !config.sample_rate.is_finite() || config.sample_rate < 8_000.0 {
+            config.sample_rate = crate::DEFAULT_SAMPLE_RATE;
+        } else {
+            config.sample_rate = config.sample_rate.min(384_000.0);
+        }
         Self {
             config,
             is_voiced: false,
             below_release_since: None,
             current_onset_sample: None,
-            attack_pitches: Vec::with_capacity(16),
-            settled_pitches: Vec::with_capacity(16),
+            attack_pitches: [0.0; MAX_SCOOP_SAMPLES],
+            attack_len: 0,
+            settled_pitches: [0.0; MAX_SCOOP_SAMPLES],
+            settled_len: 0,
             scoop_emitted: false,
             last_midi: None,
         }
@@ -103,8 +115,8 @@ impl OnsetTracker {
         self.is_voiced = false;
         self.below_release_since = None;
         self.current_onset_sample = None;
-        self.attack_pitches.clear();
-        self.settled_pitches.clear();
+        self.attack_len = 0;
+        self.settled_len = 0;
         self.scoop_emitted = false;
         self.last_midi = None;
     }
@@ -120,9 +132,13 @@ impl OnsetTracker {
         midi: Option<f32>,
         expected_beat_sample: Option<u64>,
     ) -> OnsetFrameState {
+        let clarity = if clarity.is_finite() { clarity } else { 0.0 };
+        let midi = midi.filter(|m| m.is_finite());
+
         let release_hold_samples =
-            (self.config.release_hold_ms * 0.001 * self.config.sample_rate) as u64;
-        let grace_samples = (self.config.grace_window_ms * 0.001 * self.config.sample_rate) as u64;
+            (self.config.release_hold_ms.max(0.0) * 0.001 * self.config.sample_rate) as u64;
+        let grace_samples =
+            (self.config.grace_window_ms.max(0.0) * 0.001 * self.config.sample_rate) as u64;
         let attack_window_samples = (0.025 * self.config.sample_rate) as u64;
         let settle_window_end = grace_samples + (0.055 * self.config.sample_rate) as u64;
 
@@ -176,21 +192,31 @@ impl OnsetTracker {
                 let elapsed = sample_time.saturating_sub(onset_sample);
                 in_grace_window = elapsed < grace_samples;
 
-                if let Some(m) = midi {
-                    if elapsed <= attack_window_samples {
-                        self.attack_pitches.push(m);
-                    } else if elapsed >= grace_samples && elapsed <= settle_window_end {
-                        self.settled_pitches.push(m);
+                // Only collect voiced, high-clarity frames into attack/settled buffers.
+                if clarity >= self.config.release_clarity_threshold {
+                    if let Some(m) = midi {
+                        if elapsed <= attack_window_samples {
+                            if self.attack_len < MAX_SCOOP_SAMPLES {
+                                self.attack_pitches[self.attack_len] = m;
+                                self.attack_len += 1;
+                            }
+                        } else if elapsed >= grace_samples
+                            && elapsed <= settle_window_end
+                            && self.settled_len < MAX_SCOOP_SAMPLES
+                        {
+                            self.settled_pitches[self.settled_len] = m;
+                            self.settled_len += 1;
+                        }
                     }
                 }
 
                 if !self.scoop_emitted
                     && elapsed > settle_window_end
-                    && !self.attack_pitches.is_empty()
-                    && !self.settled_pitches.is_empty()
+                    && self.attack_len > 0
+                    && self.settled_len > 0
                 {
-                    let attack_midi = median(&mut self.attack_pitches);
-                    let settled_midi = median(&mut self.settled_pitches);
+                    let attack_midi = median(&mut self.attack_pitches[..self.attack_len]);
+                    let settled_midi = median(&mut self.settled_pitches[..self.settled_len]);
                     scoop_measurement = Some(ScoopMeasurement {
                         onset_sample,
                         attack_midi,
@@ -220,9 +246,9 @@ impl OnsetTracker {
         self.is_voiced = true;
         self.below_release_since = None;
         self.current_onset_sample = Some(sample_time);
-        self.attack_pitches.clear();
-        self.settled_pitches.clear();
-        self.attack_pitches.push(midi);
+        self.attack_len = 0;
+        self.settled_len = 0;
+        // Note: the onset frame itself is pushed once in process() below (elapsed == 0).
         self.scoop_emitted = false;
         self.last_midi = Some(midi);
 

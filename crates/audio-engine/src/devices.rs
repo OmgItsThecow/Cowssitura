@@ -114,39 +114,66 @@ pub fn configure_ios_audio_session() {
         use std::ffi::{c_char, c_void};
 
         #[link(name = "objc", kind = "dylib")]
-        extern "C" {
+        #[link(name = "Foundation", kind = "framework")]
+        #[link(name = "AVFoundation", kind = "framework")]
+        extern "C-unwind" {
             fn objc_getClass(name: *const c_char) -> *mut c_void;
             fn sel_registerName(name: *const c_char) -> *mut c_void;
             fn objc_msgSend();
+            fn objc_autoreleasePoolPush() -> *mut c_void;
+            fn objc_autoreleasePoolPop(pool: *mut c_void);
         }
 
-        type MsgId = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
-        type MsgStr = unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char) -> *mut c_void;
-        type MsgCat = unsafe extern "C" fn(
+        type MsgId = unsafe extern "C-unwind" fn(*mut c_void, *mut c_void) -> *mut c_void;
+        type MsgStr =
+            unsafe extern "C-unwind" fn(*mut c_void, *mut c_void, *const c_char) -> *mut c_void;
+        type MsgCat = unsafe extern "C-unwind" fn(
             *mut c_void,
             *mut c_void,
             *mut c_void,
             *mut c_void,
             usize,
             *mut *mut c_void,
-        ) -> bool;
-        type MsgF64 = unsafe extern "C" fn(*mut c_void, *mut c_void, f64, *mut *mut c_void) -> bool;
-        type MsgBool = unsafe extern "C" fn(*mut c_void, *mut c_void, bool, *mut *mut c_void) -> bool;
+        ) -> c_char;
+        type MsgF64 =
+            unsafe extern "C-unwind" fn(*mut c_void, *mut c_void, f64, *mut *mut c_void) -> c_char;
+        type MsgBool =
+            unsafe extern "C-unwind" fn(*mut c_void, *mut c_void, c_char, *mut *mut c_void)
+                -> c_char;
 
+        let pool = objc_autoreleasePoolPush();
         let send_id: MsgId = std::mem::transmute(objc_msgSend as *const ());
         let send_str: MsgStr = std::mem::transmute(objc_msgSend as *const ());
         let send_cat: MsgCat = std::mem::transmute(objc_msgSend as *const ());
         let send_f64: MsgF64 = std::mem::transmute(objc_msgSend as *const ());
         let send_bool: MsgBool = std::mem::transmute(objc_msgSend as *const ());
 
+        let log_ns_error = |label: &str, err: *mut c_void| {
+            if !err.is_null() {
+                let desc_obj = send_id(err, sel_registerName(b"localizedDescription\0".as_ptr().cast()));
+                if !desc_obj.is_null() {
+                    let utf8 = send_id(desc_obj, sel_registerName(b"UTF8String\0".as_ptr().cast()))
+                        as *const c_char;
+                    if !utf8.is_null() {
+                        let msg = std::ffi::CStr::from_ptr(utf8).to_string_lossy();
+                        eprintln!("[cowssitura] AVAudioSession {label} error: {msg}");
+                        return;
+                    }
+                }
+                eprintln!("[cowssitura] AVAudioSession {label} failed with NSError");
+            }
+        };
+
         let av_cls = objc_getClass(b"AVAudioSession\0".as_ptr().cast());
         let ns_str_cls = objc_getClass(b"NSString\0".as_ptr().cast());
         if av_cls.is_null() || ns_str_cls.is_null() {
+            objc_autoreleasePoolPop(pool);
             return;
         }
 
         let session = send_id(av_cls, sel_registerName(b"sharedInstance\0".as_ptr().cast()));
         if session.is_null() {
+            objc_autoreleasePoolPop(pool);
             return;
         }
 
@@ -161,34 +188,55 @@ pub fn configure_ios_audio_session() {
             sel_utf8,
             b"AVAudioSessionModeMeasurement\0".as_ptr().cast(),
         );
+        if category.is_null() || mode.is_null() {
+            objc_autoreleasePoolPop(pool);
+            return;
+        }
 
         let mut err: *mut c_void = std::ptr::null_mut();
-        // Options: AllowBluetooth (0x4) | DefaultToSpeaker (0x8) | AllowBluetoothA2DP (0x20)
-        let _ = send_cat(
+        // Options: AllowBluetooth (0x4) | DefaultToSpeaker (0x8).
+        // Deliberately omit AllowBluetoothA2DP (0x20) to avoid 150–300 ms A2DP output latency.
+        if send_cat(
             session,
             sel_registerName(b"setCategory:mode:options:error:\0".as_ptr().cast()),
             category,
             mode,
-            0x04 | 0x08 | 0x20,
+            0x04 | 0x08,
             &mut err,
-        );
-        let _ = send_f64(
+        ) == 0
+        {
+            log_ns_error("setCategory", err);
+        }
+        err = std::ptr::null_mut();
+        if send_f64(
             session,
             sel_registerName(b"setPreferredSampleRate:error:\0".as_ptr().cast()),
             48_000.0,
             &mut err,
-        );
-        let _ = send_f64(
+        ) == 0
+        {
+            log_ns_error("setPreferredSampleRate", err);
+        }
+        err = std::ptr::null_mut();
+        if send_f64(
             session,
             sel_registerName(b"setPreferredIOBufferDuration:error:\0".as_ptr().cast()),
             0.005333,
             &mut err,
-        );
-        let _ = send_bool(
+        ) == 0
+        {
+            log_ns_error("setPreferredIOBufferDuration", err);
+        }
+        err = std::ptr::null_mut();
+        if send_bool(
             session,
             sel_registerName(b"setActive:error:\0".as_ptr().cast()),
-            true,
+            1,
             &mut err,
-        );
+        ) == 0
+        {
+            log_ns_error("setActive", err);
+        }
+        objc_autoreleasePoolPop(pool);
     }
 }

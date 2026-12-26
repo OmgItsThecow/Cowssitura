@@ -23,7 +23,7 @@ pub fn parse_musicxml_bytes(bytes: &[u8], fallback_title: String) -> Result<Melo
 
     let title = extract_tag_text(xml, "movement-title")
         .or_else(|| extract_tag_text(xml, "work-title"))
-        .map(|s| s.trim().to_string())
+        .map(|s| decode_xml_entities(s.trim()))
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback_title);
 
@@ -80,7 +80,7 @@ pub fn parse_musicxml_bytes(bytes: &[u8], fallback_title: String) -> Result<Melo
     let root_midi = best_notes[0].midi_note.clamp(40, 76);
 
     Ok(MelodyPhrase {
-        id: format!("custom-xml-{:08x}", fnv1a_32(bytes)),
+        id: format!("custom-xml-{:08x}", crate::fnv1a_32(bytes)),
         title,
         default_bpm: best_bpm,
         beats_per_bar: best_bpb,
@@ -139,7 +139,7 @@ fn parse_part_measures(part_body: &str) -> (Vec<MidiMelodyNote>, f32, u32) {
 
         if let Some(div_txt) = extract_tag_text(measure, "divisions") {
             if let Ok(d) = div_txt.trim().parse::<f32>() {
-                if d > 0.0 {
+                if d.is_finite() && d > 0.0 {
                     divisions = d;
                 }
             }
@@ -148,11 +148,12 @@ fn parse_part_measures(part_body: &str) -> (Vec<MidiMelodyNote>, f32, u32) {
             let b_type = extract_tag_text(time_block, "beat-type")
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .unwrap_or(4);
-            if b_type == 4 {
+            if b_type > 0 && b_type <= 32 {
                 if let Some(beats_val) = extract_tag_text(time_block, "beats")
                     .and_then(|s| s.trim().parse::<u32>().ok())
                 {
-                    beats_per_bar = beats_val.clamp(2, 12);
+                    let q_per_bar = (beats_val as f32 * 4.0 / b_type as f32).round() as u32;
+                    beats_per_bar = q_per_bar.clamp(2, 12);
                 }
             }
         }
@@ -160,18 +161,23 @@ fn parse_part_measures(part_body: &str) -> (Vec<MidiMelodyNote>, f32, u32) {
             if let Some(end_rel) = measure[snd_rel..].find('>') {
                 if let Some(t_str) = extract_attr(&measure[snd_rel..snd_rel + end_rel + 1], "tempo") {
                     if let Ok(t) = t_str.parse::<f32>() {
-                        bpm = t.clamp(45.0, 180.0);
+                        if t.is_finite() {
+                            bpm = t.clamp(45.0, 180.0);
+                        }
                     }
                 }
             }
         }
         if let Some(pm_txt) = extract_tag_text(measure, "per-minute") {
             if let Ok(t) = pm_txt.trim().parse::<f32>() {
-                bpm = t.clamp(45.0, 180.0);
+                if t.is_finite() {
+                    bpm = t.clamp(45.0, 180.0);
+                }
             }
         }
 
         // Walk <note>, <backup>, and <forward> in measure order
+        let mut measure_max_beat = cursor_beats;
         let mut cur = 0usize;
         while cur < measure.len() {
             let next_note = measure[cur..].find("<note");
@@ -200,6 +206,7 @@ fn parse_part_measures(part_body: &str) -> (Vec<MidiMelodyNote>, f32, u32) {
                     let block = &measure[elem_start..elem_start + end_rel];
                     if let Some(d) = extract_tag_text(block, "duration")
                         .and_then(|s| s.trim().parse::<f32>().ok())
+                        .filter(|d| d.is_finite() && *d >= 0.0)
                     {
                         cursor_beats = (cursor_beats - d / divisions).max(0.0);
                     }
@@ -212,8 +219,10 @@ fn parse_part_measures(part_body: &str) -> (Vec<MidiMelodyNote>, f32, u32) {
                     let block = &measure[elem_start..elem_start + end_rel];
                     if let Some(d) = extract_tag_text(block, "duration")
                         .and_then(|s| s.trim().parse::<f32>().ok())
+                        .filter(|d| d.is_finite() && *d >= 0.0)
                     {
                         cursor_beats += d / divisions;
+                        measure_max_beat = measure_max_beat.max(cursor_beats);
                     }
                     cur = elem_start + end_rel + 10;
                 }
@@ -243,6 +252,7 @@ fn parse_part_measures(part_body: &str) -> (Vec<MidiMelodyNote>, f32, u32) {
 
                     let dur_beats = extract_tag_text(note_xml, "duration")
                         .and_then(|s| s.trim().parse::<f32>().ok())
+                        .filter(|d| d.is_finite() && *d > 0.0)
                         .map(|d| (d / divisions).max(0.05))
                         .unwrap_or(1.0);
 
@@ -251,6 +261,7 @@ fn parse_part_measures(part_body: &str) -> (Vec<MidiMelodyNote>, f32, u32) {
                     }
                     if note_xml.contains("<rest") {
                         cursor_beats += dur_beats;
+                        measure_max_beat = measure_max_beat.max(cursor_beats);
                         continue;
                     }
 
@@ -281,9 +292,11 @@ fn parse_part_measures(part_body: &str) -> (Vec<MidiMelodyNote>, f32, u32) {
                     }
 
                     cursor_beats += dur_beats;
+                    measure_max_beat = measure_max_beat.max(cursor_beats);
                 }
             }
         }
+        cursor_beats = measure_max_beat;
     }
 
     (notes, bpm, beats_per_bar)
@@ -302,7 +315,9 @@ fn parse_pitch_midi(pitch_xml: &str) -> Option<i32> {
         _ => return None,
     };
     let alter = extract_tag_text(pitch_xml, "alter")
-        .and_then(|s| s.trim().parse::<i32>().ok())
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|a| a.is_finite())
+        .map(|a| a.round() as i32)
         .unwrap_or(0);
     let octave = extract_tag_text(pitch_xml, "octave")?
         .trim()
@@ -313,12 +328,24 @@ fn parse_pitch_midi(pitch_xml: &str) -> Option<i32> {
 
 fn extract_tag_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let open_plain = format!("<{tag}>");
-    let open_attr = format!("<{tag} ");
-    let start = if let Some(i) = xml.find(&open_plain) {
-        i + open_plain.len()
+    let open_space = format!("<{tag} ");
+    let open_nl = format!("<{tag}\n");
+    let open_tab = format!("<{tag}\t");
+
+    let earliest = [
+        xml.find(&open_plain).map(|i| (i, true)),
+        xml.find(&open_space).map(|i| (i, false)),
+        xml.find(&open_nl).map(|i| (i, false)),
+        xml.find(&open_tab).map(|i| (i, false)),
+    ]
+    .into_iter()
+    .flatten()
+    .min_by_key(|&(i, _)| i)?;
+
+    let start = if earliest.1 {
+        earliest.0 + open_plain.len()
     } else {
-        let i = xml.find(&open_attr)?;
-        xml[i..].find('>')? + i + 1
+        xml[earliest.0..].find('>')? + earliest.0 + 1
     };
     let close = format!("</{tag}>");
     let end = xml[start..].find(&close)? + start;
@@ -328,21 +355,27 @@ fn extract_tag_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
 fn extract_attr(tag_header: &str, attr: &str) -> Option<String> {
     for quote in ['"', '\''] {
         let pat = format!("{attr}={quote}");
-        if let Some(i) = tag_header.find(&pat) {
-            let val_start = i + pat.len();
-            if let Some(val_end) = tag_header[val_start..].find(quote) {
-                return Some(tag_header[val_start..val_start + val_end].to_string());
+        let mut offset = 0usize;
+        while let Some(rel) = tag_header[offset..].find(&pat) {
+            let idx = offset + rel;
+            let boundary_ok = idx == 0
+                || tag_header.as_bytes()[idx - 1].is_ascii_whitespace();
+            if boundary_ok {
+                let val_start = idx + pat.len();
+                if let Some(val_end) = tag_header[val_start..].find(quote) {
+                    return Some(tag_header[val_start..val_start + val_end].to_string());
+                }
             }
+            offset = idx + 1;
         }
     }
     None
 }
 
-fn fnv1a_32(bytes: &[u8]) -> u32 {
-    let mut hash = 0x811c_9dc5_u32;
-    for &b in bytes {
-        hash ^= b as u32;
-        hash = hash.wrapping_mul(0x0100_0193);
-    }
-    hash
+fn decode_xml_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
 }

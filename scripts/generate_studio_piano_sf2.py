@@ -10,7 +10,6 @@ Verified against the SoundFont 2.01 RIFF/sfbk specification for `rustysynth`.
 """
 
 import math
-import os
 import struct
 from pathlib import Path
 
@@ -48,6 +47,10 @@ def synth_piano_sample(midi: int) -> tuple[list[int], int, int]:
     max_harm = min(14, int((SAMPLE_RATE * 0.42) / f0))
     in_harm = 0.00018 * (1.0 + (midi - 36) / 60.0)
 
+    phases = [0.0] * (max_harm + 1)
+    ramp_end = max(1, loop_start - int(period * 4))
+    ramp_start = max(0, ramp_end - int(period * 6))
+
     samples: list[int] = []
     for n in range(total_len):
         t = n / SAMPLE_RATE
@@ -55,6 +58,15 @@ def synth_piano_sample(midi: int) -> tuple[list[int], int, int]:
         attack = min(1.0, t / 0.004)
         # Subtle initial body decay that flattens smoothly into loop region
         body_env = 0.45 + 0.55 * math.exp(-t * 2.2)
+
+        # Smoothly ramp inharmonicity to 0 before loop_start and integrate phase continuously
+        # so there is never a mid-note phase discontinuity click.
+        if n >= ramp_end:
+            inharm_blend = 0.0
+        elif n <= ramp_start:
+            inharm_blend = 1.0
+        else:
+            inharm_blend = 1.0 - (n - ramp_start) / max(1, ramp_end - ramp_start)
 
         val = 0.0
         for h in range(1, max_harm + 1):
@@ -64,9 +76,9 @@ def synth_piano_sample(midi: int) -> tuple[list[int], int, int]:
                 h_decay = 0.25 + 0.75 * math.exp(-t * (0.8 + 0.45 * h))
             else:
                 h_decay = 1.0
-            # Keep loop region strictly periodic so loop splice has zero click!
-            freq = f0 * h if n >= loop_start - int(period * 4) else f0 * h * math.sqrt(1.0 + in_harm * h * h)
-            val += h_amp * h_decay * math.sin(2.0 * math.pi * freq * t)
+            freq = f0 * h * (1.0 + inharm_blend * (math.sqrt(1.0 + in_harm * h * h) - 1.0))
+            val += h_amp * h_decay * math.sin(phases[h])
+            phases[h] += 2.0 * math.pi * freq / SAMPLE_RATE
 
         # Gentle warm saturation
         y = math.tanh(val * 0.55) * attack * body_env

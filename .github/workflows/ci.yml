@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (Test, Clippy, Tauri, Web)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop/src-tauri -> target
+
+      - name: Verify manifest version parity
+        run: |
+          node -e '
+            const fs = require("fs");
+            const rootToml = fs.readFileSync("Cargo.toml", "utf8").match(/version\s*=\s*"([^"]+)"/)[1];
+            const tauriToml = fs.readFileSync("apps/desktop/src-tauri/Cargo.toml", "utf8").match(/version\s*=\s*"([^"]+)"/)[1];
+            const pkg = JSON.parse(fs.readFileSync("apps/desktop/package.json", "utf8")).version;
+            const tauriConf = JSON.parse(fs.readFileSync("apps/desktop/src-tauri/tauri.conf.json", "utf8")).version;
+            const set = new Set([rootToml, tauriToml, pkg, tauriConf]);
+            if (set.size !== 1) {
+              console.error("Version mismatch:", { rootToml, tauriToml, pkg, tauriConf });
+              process.exit(1);
+            }
+            console.log("Manifest versions aligned:", rootToml);
+          '
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Run workspace clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build frontend
+        working-directory: apps/desktop
+        run: npm ci && npm run build
+
+      - name: Test & clippy Tauri backend
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo test --lib --locked
+          cargo clippy --all-targets --locked -- -D warnings
+
+  windows:
+    name: Windows (Test & Tauri Check)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop/src-tauri -> target
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Build frontend
+        working-directory: apps/desktop
+        run: npm ci && npm run build
+
+      - name: Check Tauri backend
+        working-directory: apps/desktop/src-tauri
+        run: cargo clippy --all-targets --locked -- -D warnings

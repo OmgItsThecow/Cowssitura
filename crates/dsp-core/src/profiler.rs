@@ -64,8 +64,42 @@ impl VocalProfile {
 
     /// Update the adjustable passaggio bridge zone manually (clamped within the user's range).
     pub fn set_passaggio_zone(&mut self, low_midi: f32, high_midi: f32) {
-        let clamped_low = low_midi.clamp(self.comfortable_low_midi, self.comfortable_high_midi);
-        let clamped_high = high_midi.clamp(clamped_low + 1.0, self.comfortable_high_midi + 2.0);
+        let range_lo = if self.comfortable_low_midi.is_finite() {
+            self.comfortable_low_midi
+        } else {
+            40.0
+        };
+        let range_hi = if self.comfortable_high_midi.is_finite() {
+            self.comfortable_high_midi
+        } else {
+            72.0
+        }
+        .max(range_lo);
+
+        let safe_low = if low_midi.is_finite() {
+            low_midi
+        } else {
+            self.passaggio_low_midi
+        };
+        let clamped_low = if safe_low.is_finite() {
+            safe_low.clamp(range_lo, range_hi)
+        } else {
+            range_lo
+        };
+
+        let hi_min = clamped_low + 1.0;
+        let hi_max = (range_hi + 2.0).max(hi_min);
+        let safe_high = if high_midi.is_finite() {
+            high_midi
+        } else {
+            self.passaggio_high_midi
+        };
+        let clamped_high = if safe_high.is_finite() {
+            safe_high.clamp(hi_min, hi_max)
+        } else {
+            hi_min
+        };
+
         self.passaggio_low_midi = clamped_low;
         self.passaggio_high_midi = clamped_high;
     }
@@ -191,9 +225,16 @@ pub fn estimate_passaggio(
         (VoiceArchetype::Soprano, 67.0, 72.0)
     };
 
-    // Keep passaggio markers inside a sensible band relative to measured range.
-    let clamped_low = p_low.clamp(low_midi + 4.0, high_midi - 1.0);
-    let clamped_high = p_high.clamp(clamped_low + 2.0, high_midi + 2.0);
+    // Keep passaggio markers inside a sensible band relative to measured range,
+    // guarding clamp bounds against narrow or non-finite ranges.
+    let low_min = if low_midi.is_finite() { low_midi } else { 40.0 };
+    let high_max = if high_midi.is_finite() { high_midi } else { 72.0 }.max(low_min + 1.0);
+    let band_lo = (low_min + 4.0).min(high_max);
+    let band_hi = (high_max - 1.0).max(band_lo);
+    let clamped_low = p_low.clamp(band_lo, band_hi);
+    let hi_lo = clamped_low + 2.0;
+    let hi_hi = (high_max + 2.0).max(hi_lo);
+    let clamped_high = p_high.clamp(hi_lo, hi_hi);
     (archetype, clamped_low, clamped_high)
 }
 

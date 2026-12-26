@@ -29,7 +29,7 @@ impl Default for DynamicsConfig {
             min_samples: 12,
             yelling_slope_db_per_semitone: 1.5,
             min_correlation_r: 0.65,
-            max_observations: 300,
+            max_observations: 1500,
         }
     }
 }
@@ -58,7 +58,9 @@ pub struct PitchVolumeCoupler {
 }
 
 impl PitchVolumeCoupler {
-    pub fn new(config: DynamicsConfig) -> Self {
+    pub fn new(mut config: DynamicsConfig) -> Self {
+        config.max_observations = config.max_observations.max(1);
+        config.min_samples = config.min_samples.max(2);
         let cap = config.max_observations;
         Self {
             config,
@@ -74,19 +76,20 @@ impl PitchVolumeCoupler {
 
     /// Push one frame (`Some(midi)` if voiced, plus current short-term `rms_dbfs`).
     pub fn push(&mut self, midi: Option<f32>, rms_dbfs: f32) -> CouplingMetrics {
-        // Exponentially smooth RMS (~50 ms time constant at 187.5 Hz frame rate).
-        let alpha = 0.12_f32;
-        let db = match self.smoothed_dbfs {
-            Some(prev) => prev + alpha * (rms_dbfs - prev),
-            None => rms_dbfs,
-        };
-        self.smoothed_dbfs = Some(db);
-
+        // Only smooth and record on voiced finite frames so silence doesn't drag down the baseline.
         if let Some(m) = midi {
-            if self.observations.len() >= self.config.max_observations {
-                self.observations.pop_front();
+            if m.is_finite() && rms_dbfs.is_finite() {
+                let alpha = 0.12_f32;
+                let db = match self.smoothed_dbfs {
+                    Some(prev) => prev + alpha * (rms_dbfs - prev),
+                    None => rms_dbfs,
+                };
+                self.smoothed_dbfs = Some(db);
+                if self.observations.len() >= self.config.max_observations {
+                    self.observations.pop_front();
+                }
+                self.observations.push_back((m, db));
             }
-            self.observations.push_back((m, db));
         }
 
         self.metrics()

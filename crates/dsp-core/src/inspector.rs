@@ -82,6 +82,9 @@ impl Default for InspectorSnapshot {
 /// Convert MPM periodicity `clarity` in `[0, 1]` to a relative Harmonic-to-Noise Ratio proxy (dB).
 #[inline]
 pub fn clarity_to_relative_hnr_db(clarity: f32) -> f32 {
+    if !clarity.is_finite() {
+        return 0.0;
+    }
     let c = clarity.clamp(0.01, 0.999);
     let hnr = 10.0 * (c / (1.0 - c)).log10();
     hnr.clamp(0.0, 30.0)
@@ -185,11 +188,18 @@ pub fn estimate_lpc_formants(
     sample_rate: f32,
     f0_hz: f32,
 ) -> Option<FormantEstimate> {
-    if f0_hz <= 0.0 || f0_hz >= LPC_MAX_F0_HZ || samples.len() < 512 {
+    if !f0_hz.is_finite()
+        || !sample_rate.is_finite()
+        || sample_rate < 8_000.0
+        || sample_rate > 384_000.0
+        || f0_hz <= 0.0
+        || f0_hz >= LPC_MAX_F0_HZ
+        || samples.len() < 512
+    {
         return None;
     }
 
-    // 1. Simple anti-aliased decimation to ~12 kHz (factor = round(sr / 12000), 4 at 48 kHz).
+    // 1. Anti-aliased decimation to ~12 kHz (2nd-order Butterworth LPF at 0.42 * eff_sr before decimation).
     let decim = ((sample_rate / 12_000.0).round() as usize).max(1);
     let eff_sr = sample_rate / decim as f32;
     let dec_len = samples.len() / decim;
@@ -198,13 +208,39 @@ pub fn estimate_lpc_formants(
     }
 
     let mut ds = Vec::with_capacity(dec_len);
-    for i in 0..dec_len {
-        let base = i * decim;
-        let mut acc = 0.0_f32;
-        for k in 0..decim {
-            acc += samples[base + k];
+    if decim > 1 {
+        let fc = (0.42 * eff_sr as f64).min(0.45 * sample_rate as f64);
+        let w0 = 2.0 * std::f64::consts::PI * fc / sample_rate as f64;
+        let cos_w0 = w0.cos();
+        let sin_w0 = w0.sin();
+        let alpha = sin_w0 / std::f64::consts::SQRT_2;
+        let a0 = 1.0 + alpha;
+        let b0 = ((1.0 - cos_w0) * 0.5) / a0;
+        let b1 = (1.0 - cos_w0) / a0;
+        let b2 = b0;
+        let a1 = (-2.0 * cos_w0) / a0;
+        let a2 = (1.0 - alpha) / a0;
+
+        let mut x1 = 0.0_f64;
+        let mut x2 = 0.0_f64;
+        let mut y1 = 0.0_f64;
+        let mut y2 = 0.0_f64;
+
+        for (idx, &raw) in samples[..dec_len * decim].iter().enumerate() {
+            let x0 = if raw.is_finite() { raw as f64 } else { 0.0 };
+            let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1;
+            x1 = x0;
+            y2 = y1;
+            y1 = y0;
+            if idx % decim == decim - 1 {
+                ds.push(y0 as f32);
+            }
         }
-        ds.push(acc / decim as f32);
+    } else {
+        for &raw in &samples[..dec_len] {
+            ds.push(if raw.is_finite() { raw } else { 0.0 });
+        }
     }
 
     // 2. Pre-emphasis (flattens glottal -12 dB/oct rolloff) + Hann window
@@ -297,13 +333,22 @@ pub fn estimate_lpc_formants(
         }
     }
 
-    // Find F1 in [240..=950 Hz] and F2 in [max(F1 + 250, 680)..=2650 Hz]
-    let f1 = peaks
+    // Find F1 in [240..=950 Hz]: choose the lowest-frequency prominent peak (within 4.0 log-units
+    // ~17 dB of the strongest peak in band) so pre-emphasis doesn't misassign back-vowel F2 as F1.
+    let f1_candidates: Vec<(f32, f64)> = peaks
         .iter()
         .copied()
         .filter(|&(f, _)| (240.0..=950.0).contains(&f))
-        .max_by(|a, b| a.1.total_cmp(&b.1))?
-        .0;
+        .collect();
+    let max_f1_env = f1_candidates
+        .iter()
+        .map(|&(_, v)| v)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let f1 = f1_candidates
+        .iter()
+        .copied()
+        .find(|&(_, v)| v >= max_f1_env - 4.0)
+        .map(|(f, _)| f)?;
 
     let f2 = peaks
         .iter()
@@ -348,6 +393,7 @@ pub struct SpectrogramExtractor {
     fft: Arc<dyn Fft<f32>>,
     hann: Vec<f32>,
     fft_buf: Vec<Complex<f32>>,
+    fft_scratch: Vec<Complex<f32>>,
 }
 
 impl Default for SpectrogramExtractor {
@@ -360,6 +406,7 @@ impl SpectrogramExtractor {
     pub fn new() -> Self {
         let mut planner = FftPlanner::<f32>::new();
         let fft = planner.plan_fft_forward(MPM_WINDOW_SIZE);
+        let scratch_len = fft.get_inplace_scratch_len();
         let hann = (0..MPM_WINDOW_SIZE)
             .map(|i| {
                 0.5 * (1.0
@@ -370,29 +417,37 @@ impl SpectrogramExtractor {
             fft,
             hann,
             fft_buf: vec![Complex::new(0.0, 0.0); MPM_WINDOW_SIZE],
+            fft_scratch: vec![Complex::new(0.0, 0.0); scratch_len],
         }
     }
 
     /// Compute a 64-bin `0..=5 kHz` log-magnitude slice (`0..=255`). Zero heap allocations.
     pub fn analyze(&mut self, samples: &[f32], sample_rate: f32) -> [u8; SPECTROGRAM_BINS] {
         let mut out = [0_u8; SPECTROGRAM_BINS];
-        if samples.len() < MPM_WINDOW_SIZE || sample_rate <= 0.0 {
+        if samples.len() < MPM_WINDOW_SIZE || !sample_rate.is_finite() || sample_rate <= 0.0 {
             return out;
         }
 
         let norm = 2.0 / MPM_WINDOW_SIZE as f32;
         for (i, (&s, &w)) in samples[..MPM_WINDOW_SIZE].iter().zip(self.hann.iter()).enumerate() {
-            self.fft_buf[i] = Complex::new(s * w, 0.0);
+            let clean = if s.is_finite() { s } else { 0.0 };
+            self.fft_buf[i] = Complex::new(clean * w, 0.0);
         }
-        self.fft.process(&mut self.fft_buf);
+        self.fft
+            .process_with_scratch(&mut self.fft_buf, &mut self.fft_scratch);
 
+        let nyquist = sample_rate * 0.5;
         let hz_per_fft_bin = sample_rate / MPM_WINDOW_SIZE as f32;
         let hz_per_out_bin = SPECTROGRAM_MAX_HZ / SPECTROGRAM_BINS as f32;
         let max_fft_bin = MPM_WINDOW_SIZE / 2;
 
         for (b, slot) in out.iter_mut().enumerate() {
             let f_lo = b as f32 * hz_per_out_bin;
-            let f_hi = (b + 1) as f32 * hz_per_out_bin;
+            if f_lo >= nyquist {
+                *slot = 0;
+                continue;
+            }
+            let f_hi = ((b + 1) as f32 * hz_per_out_bin).min(nyquist);
             let k_lo = ((f_lo / hz_per_fft_bin).floor() as usize).clamp(1, max_fft_bin - 1);
             let k_hi = ((f_hi / hz_per_fft_bin).ceil() as usize).clamp(k_lo + 1, max_fft_bin);
 
