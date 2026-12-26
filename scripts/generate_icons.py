@@ -48,10 +48,6 @@ def render_rgba(size: int, opaque: bool = False) -> bytes:
             if abs(y - wave_y) < max(1.0, size * 0.04) and size * 0.22 <= x <= size * 0.78:
                 r, g, b = 52, 211, 153  # Emerald center pitch
 
-            # Center pitch dot
-            if dist < max(1.2, size * 0.055):
-                r, g, b = 52, 211, 153
-
             idx = (y * size + x) * 4
             buf[idx : idx + 4] = bytes((r, g, b, a))
     return bytes(buf)
