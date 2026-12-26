@@ -51,9 +51,13 @@ if (-not $SkipBuild) {
     }
 }
 
-$releaseDir = Join-Path $tauriDir 'target\release'
+$targetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $tauriDir 'target' }
+$releaseDir = Join-Path $targetRoot 'release'
 $exe = Join-Path $releaseDir 'cowssitura-desktop.exe'
 if (-not (Test-Path $exe)) { throw "Release binary not found: $exe" }
+
+$hostTriple = (& rustc -vV | Select-String '^host:').ToString().Split(':')[1].Trim()
+$isGnuBuild = $hostTriple -like '*-gnu*'
 
 $loader = Join-Path $releaseDir 'WebView2Loader.dll'
 if (-not (Test-Path $loader)) {
@@ -62,6 +66,9 @@ if (-not (Test-Path $loader)) {
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1 -ExpandProperty FullName
 }
+if ($isGnuBuild -and (-not $loader -or -not (Test-Path $loader))) {
+    throw "WebView2Loader.dll is required for windows-gnu builds but was not found under $releaseDir"
+}
 
 $name    = "Cowssitura-$version-windows-x64-portable"
 $outRoot = Join-Path $root 'release'
@@ -69,10 +76,13 @@ $stage   = Join-Path $outRoot $name
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
-Copy-Item $exe (Join-Path $stage 'Cowssitura.exe')
-if ($loader) { Copy-Item $loader $stage }
+try {
+    Copy-Item $exe (Join-Path $stage 'Cowssitura.exe')
+    if ($isGnuBuild -and $loader -and (Test-Path $loader)) {
+        Copy-Item $loader $stage
+    }
 
-@"
+    @"
 Cowssitura $version (Windows x64, portable)
 ===========================================
 
@@ -90,11 +100,13 @@ Your data
 Keep WebView2Loader.dll next to Cowssitura.exe if it is present.
 "@ | Set-Content -Path (Join-Path $stage 'README.txt') -Encoding UTF8
 
-$zip = Join-Path $outRoot "$name.zip"
-if (Test-Path $zip) { Remove-Item $zip -Force }
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+    $zip = Join-Path $outRoot "$name.zip"
+    if (Test-Path $zip) { Remove-Item $zip -Force }
+    Compress-Archive -Path $stage -DestinationPath $zip
 
-Write-Host ""
-Write-Host "Portable release ready: $zip"
-Get-ChildItem $stage | Format-Table Name, @{ Name = 'Size (KB)'; Expression = { [math]::Round($_.Length / 1KB, 1) } } -AutoSize
-Remove-Item $stage -Recurse -Force
+    Write-Host ""
+    Write-Host "Portable release ready: $zip"
+    Get-ChildItem $stage | Format-Table Name, @{ Name = 'Size (KB)'; Expression = { [math]::Round($_.Length / 1KB, 1) } } -AutoSize
+} finally {
+    if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+}
