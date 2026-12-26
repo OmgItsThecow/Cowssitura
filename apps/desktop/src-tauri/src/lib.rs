@@ -145,6 +145,40 @@ fn default_safe_profile() -> VocalProfile {
 }
 
 #[tauri::command]
+fn get_app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://github.com/OmgItsThecow/Cowssitura/") {
+        return Err("Only Cowssitura GitHub URLs may be opened.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn list_devices() -> Result<AudioDeviceList, String> {
     tauri::async_runtime::spawn_blocking(|| list_audio_devices().map_err(|e| e.to_string()))
         .await
@@ -1029,6 +1063,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_app_version,
+            open_external_url,
             list_devices,
             load_saved_profile,
             load_saved_calibration,

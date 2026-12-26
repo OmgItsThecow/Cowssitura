@@ -2355,8 +2355,61 @@ function wireEvents(): void {
   });
 }
 
+function isNewerSemver(latest: string, current: string): boolean {
+  const parse = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, "")
+      .split("-")[0]
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0);
+  const a = parse(latest);
+  const b = parse(current);
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (av !== bv) return av > bv;
+  }
+  return false;
+}
+
+let latestUpdateUrl: string | null = null;
+
+async function checkForUpdates(): Promise<void> {
+  const verRes = await safeInvoke<string>("get_app_version", undefined, { silent: true });
+  if (!verRes.ok) return;
+  try {
+    const resp = await fetch(
+      "https://api.github.com/repos/OmgItsThecow/Cowssitura/releases/latest",
+      { headers: { Accept: "application/vnd.github+json" } }
+    );
+    if (!resp.ok) return;
+    const data = (await resp.json()) as { tag_name?: string; html_url?: string };
+    const tag = data.tag_name;
+    const url = data.html_url;
+    if (!tag || !url) return;
+    if (isNewerSemver(tag, verRes.data)) {
+      latestUpdateUrl = url;
+      $("update-banner-text").textContent = ` · ${tag} is ready (you have v${verRes.data})`;
+      $("update-banner").classList.remove("hidden");
+    }
+  } catch {
+    // Offline or rate-limited — stay silent.
+  }
+}
+
 window.addEventListener("DOMContentLoaded", async () => {
   wireEvents();
+
+  $("btn-update-download").addEventListener("click", () => {
+    if (latestUpdateUrl) {
+      void safeInvoke("open_external_url", { url: latestUpdateUrl });
+    }
+  });
+  $("btn-update-dismiss").addEventListener("click", () => {
+    $("update-banner").classList.add("hidden");
+  });
 
   const [calRes, profRes] = await Promise.all([
     safeInvoke<CalibrationProfile | null>("load_saved_calibration", undefined, { silent: true }),
@@ -2384,4 +2437,5 @@ window.addEventListener("DOMContentLoaded", async () => {
   }
 
   schedulePoll();
+  void checkForUpdates();
 });
