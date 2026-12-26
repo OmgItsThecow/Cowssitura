@@ -29,7 +29,7 @@ impl Default for DynamicsConfig {
             min_samples: 12,
             yelling_slope_db_per_semitone: 1.5,
             min_correlation_r: 0.65,
-            max_observations: 300,
+            max_observations: 1500,
         }
     }
 }
@@ -58,7 +58,9 @@ pub struct PitchVolumeCoupler {
 }
 
 impl PitchVolumeCoupler {
-    pub fn new(config: DynamicsConfig) -> Self {
+    pub fn new(mut config: DynamicsConfig) -> Self {
+        config.max_observations = config.max_observations.max(1);
+        config.min_samples = config.min_samples.max(2);
         let cap = config.max_observations;
         Self {
             config,

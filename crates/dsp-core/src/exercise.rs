@@ -97,8 +97,14 @@ impl ExerciseSpec {
 
     /// Evaluate the ideal target MIDI pitch at `beat` inside the singing phase (`None` in rests).
     pub fn target_midi_at_beat(&self, root_midi: i32, beat: f32) -> Option<f32> {
+        if !beat.is_finite() {
+            return None;
+        }
+        // Prefer half-open [start, end) so contiguous segment boundaries match the newly starting note.
+        let mut boundary_match: Option<f32> = None;
         for seg in &self.segments {
-            if beat >= seg.start_beat && beat <= seg.start_beat + seg.duration_beats {
+            let end = seg.start_beat + seg.duration_beats;
+            if beat >= seg.start_beat && beat < end {
                 let frac = if seg.duration_beats > 1e-4 {
                     ((beat - seg.start_beat) / seg.duration_beats).clamp(0.0, 1.0)
                 } else {
@@ -107,9 +113,11 @@ impl ExerciseSpec {
                 let offset =
                     seg.start_semitone + (seg.end_semitone - seg.start_semitone) * frac;
                 return Some(root_midi as f32 + offset);
+            } else if (beat - end).abs() <= 1e-5 && beat >= seg.start_beat {
+                boundary_match = Some(root_midi as f32 + seg.end_semitone);
             }
         }
-        None
+        boundary_match
     }
 }
 
@@ -453,17 +461,45 @@ pub fn generate_chromatic_plan(
     exercise: &ExerciseSpec,
     profile: &VocalProfile,
 ) -> Vec<ChromaticStep> {
-    let (seg_lo, seg_hi) = exercise.semitone_bounds();
-    let min_root = (profile.comfortable_low_midi - seg_lo).ceil() as i32;
-    let max_root = (profile.comfortable_high_midi - seg_hi).floor() as i32;
-
-    // Start gently 1–2 semitones above bottom when range permits; cap ascent to <= 12 semitones for focused sets
-    let start_root = if max_root >= min_root + 4 {
-        min_root + 1
+    let low_bound = if profile.comfortable_low_midi.is_finite() {
+        profile.comfortable_low_midi.clamp(24.0, 96.0)
     } else {
-        min_root
+        48.0
     };
-    let peak_root = max_root.max(start_root).min(start_root + 11);
+    let high_bound = if profile.comfortable_high_midi.is_finite() {
+        profile.comfortable_high_midi.clamp(low_bound, 108.0)
+    } else {
+        72.0_f32.max(low_bound)
+    };
+    let pass_lo = if profile.passaggio_low_midi.is_finite() {
+        profile.passaggio_low_midi
+    } else {
+        low_bound
+    };
+    let pass_hi = if profile.passaggio_high_midi.is_finite() {
+        profile.passaggio_high_midi
+    } else {
+        high_bound
+    };
+
+    let (seg_lo, seg_hi) = exercise.semitone_bounds();
+    let min_root = ((low_bound - seg_lo).ceil() as i32).clamp(24, 96);
+    let max_root = ((high_bound - seg_hi).floor() as i32).clamp(24, 96);
+
+    // If the singer's comfortable range is narrower than the exercise span (max_root < min_root),
+    // anchor at max_root so generated notes never exceed `comfortable_high_midi`.
+    let (start_root, peak_root) = if max_root < min_root {
+        (max_root, max_root)
+    } else {
+        // Start gently 1–2 semitones above bottom when range permits; cap ascent to <= 12 semitones
+        let start = if max_root >= min_root + 4 {
+            min_root + 1
+        } else {
+            min_root
+        };
+        let peak = max_root.max(start).min(start + 11);
+        (start, peak)
+    };
 
     let mut roots: Vec<i32> = (start_root..=peak_root).collect();
     // Descend gracefully back down 3–4 semitones to settle the voice
@@ -480,8 +516,7 @@ pub fn generate_chromatic_plan(
         .map(|(idx, root_midi)| {
             let note_lo = root_midi as f32 + seg_lo;
             let note_hi = root_midi as f32 + seg_hi;
-            let touches_passaggio =
-                note_hi >= profile.passaggio_low_midi && note_lo <= profile.passaggio_high_midi;
+            let touches_passaggio = note_hi >= pass_lo && note_lo <= pass_hi;
             ChromaticStep {
                 step_index: idx,
                 root_midi,
@@ -564,7 +599,7 @@ pub fn evaluate_phrase(
 
         total_active_frames += 1;
 
-        if let Some(center) = pt.center_midi.or(pt.raw_midi) {
+        if let Some(center) = pt.center_midi.or(pt.raw_midi).filter(|v| v.is_finite()) {
             voiced_active_frames += 1;
             if let Some(prev) = prev_voiced_midi {
                 total_transitions += 1;
@@ -575,7 +610,10 @@ pub fn evaluate_phrase(
             }
             prev_voiced_midi = Some(center);
 
-            if pt.is_vibrato_active {
+            if pt.is_vibrato_active
+                && pt.vibrato_rate_hz.is_finite()
+                && pt.vibrato_extent_cents.is_finite()
+            {
                 vib_frames += 1;
                 vib_rate_sum += pt.vibrato_rate_hz as f64;
                 vib_ext_sum += pt.vibrato_extent_cents as f64;
@@ -723,7 +761,7 @@ pub fn parse_and_validate_exercise_pack(json_str: &str) -> Result<ExercisePack, 
         return Err("Exercise Pack must contain between 1 and 50 exercises.".into());
     }
 
-    let hash = fnv1a_32_str(json_str);
+    let hash = crate::fnv1a_32(json_str.as_bytes());
     let sanitized_id: String = pack
         .id
         .trim()
@@ -748,15 +786,44 @@ pub fn parse_and_validate_exercise_pack(json_str: &str) -> Result<ExercisePack, 
                 ex.title
             ));
         }
-        ex.default_bpm = ex.default_bpm.clamp(40.0, 200.0);
-        ex.context_beats = ex.context_beats.clamp(0.0, 16.0);
+        ex.default_bpm = if ex.default_bpm.is_finite() {
+            ex.default_bpm.clamp(40.0, 200.0)
+        } else {
+            92.0
+        };
+        ex.context_beats = if ex.context_beats.is_finite() {
+            ex.context_beats.clamp(0.0, 16.0)
+        } else {
+            2.0
+        };
         ex.default_breath_beats = ex.default_breath_beats.clamp(0, 4);
-        ex.sing_beats = ex.sing_beats.clamp(1.0, 64.0);
-        ex.corridor_cents = ex.corridor_cents.clamp(15.0, 100.0);
+        ex.sing_beats = if ex.sing_beats.is_finite() {
+            ex.sing_beats.clamp(1.0, 64.0)
+        } else {
+            return Err(format!("Exercise '{}' has non-finite sing_beats.", ex.title));
+        };
+        ex.corridor_cents = if ex.corridor_cents.is_finite() {
+            ex.corridor_cents.clamp(15.0, 100.0)
+        } else {
+            42.0
+        };
         for seg in &mut ex.segments {
+            if !seg.start_beat.is_finite() || seg.start_beat < 0.0 || seg.start_beat >= ex.sing_beats
+            {
+                return Err(format!(
+                    "Exercise '{}' contains a segment with invalid start_beat.",
+                    ex.title
+                ));
+            }
             if !seg.duration_beats.is_finite() || seg.duration_beats <= 0.0 {
                 return Err(format!(
                     "Exercise '{}' contains a segment with invalid duration_beats.",
+                    ex.title
+                ));
+            }
+            if !seg.start_semitone.is_finite() || !seg.end_semitone.is_finite() {
+                return Err(format!(
+                    "Exercise '{}' contains a segment with non-finite semitone offset.",
                     ex.title
                 ));
             }
@@ -822,13 +889,4 @@ pub fn sample_exercise_pack_json() -> String {
         ],
     };
     serde_json::to_string_pretty(&sample).unwrap_or_default()
-}
-
-fn fnv1a_32_str(s: &str) -> u32 {
-    let mut hash = 0x811c_9dc5_u32;
-    for &b in s.as_bytes() {
-        hash ^= b as u32;
-        hash = hash.wrapping_mul(0x0100_0193);
-    }
-    hash
 }

@@ -76,14 +76,38 @@ pub struct VibratoTracker {
 }
 
 impl VibratoTracker {
-    pub fn new(config: VibratoConfig) -> Self {
+    pub fn new(mut config: VibratoConfig) -> Self {
+        let def = VibratoConfig::default();
+        config.frame_rate_hz = if config.frame_rate_hz.is_finite() {
+            config.frame_rate_hz.clamp(10.0, 2000.0)
+        } else {
+            def.frame_rate_hz
+        };
+        config.center_window_ms = if config.center_window_ms.is_finite() {
+            config.center_window_ms.clamp(20.0, 2000.0)
+        } else {
+            def.center_window_ms
+        };
+        config.analysis_window_ms = if config.analysis_window_ms.is_finite() {
+            config.analysis_window_ms.clamp(config.center_window_ms, 4000.0)
+        } else {
+            def.analysis_window_ms.max(config.center_window_ms)
+        };
+        config.unvoiced_reset_ms = if config.unvoiced_reset_ms.is_finite() {
+            config.unvoiced_reset_ms.clamp(5.0, 1000.0)
+        } else {
+            def.unvoiced_reset_ms
+        };
+
         let center_window_frames =
-            ((config.center_window_ms * 0.001 * config.frame_rate_hz).round() as usize).max(3);
+            ((config.center_window_ms * 0.001 * config.frame_rate_hz).round() as usize)
+                .clamp(3, 4096);
         let analysis_window_frames =
             ((config.analysis_window_ms * 0.001 * config.frame_rate_hz).round() as usize)
-                .max(center_window_frames);
+                .clamp(center_window_frames, 8192);
         let unvoiced_reset_frames =
-            ((config.unvoiced_reset_ms * 0.001 * config.frame_rate_hz).round() as usize).max(1);
+            ((config.unvoiced_reset_ms * 0.001 * config.frame_rate_hz).round() as usize)
+                .clamp(1, 2048);
 
         Self {
             config,
@@ -104,7 +128,7 @@ impl VibratoTracker {
 
     /// Push one pitch frame (`Some(midi)` if voiced, `None` if unvoiced).
     pub fn push(&mut self, raw_midi: Option<f32>) -> VibratoState {
-        let midi = match raw_midi {
+        let midi = match raw_midi.filter(|m| m.is_finite()) {
             Some(m) => {
                 self.unvoiced_run = 0;
                 m
@@ -179,27 +203,57 @@ impl VibratoTracker {
             return (false, 0.0, 0.0);
         }
 
-        // Measure positive-going zero crossings (with fractional linear interpolation)
-        // using stack-only storage (zero heap allocations).
-        let mut periods = [0.0_f32; 32];
-        let mut period_count = 0usize;
+        // Measure alternating half-period crossings after 3-tap smoothing and Schmitt-trigger
+        // hysteresis (±25% of RMS) so small MPM pitch jitter cannot fabricate bogus crossings.
+        // Using half-periods gives >= 2 intervals even at 4.5 Hz inside a 320–450 ms window,
+        // ensuring the regularity CV check always runs.
+        let hyst = (rms_cents * 0.25).max(3.0);
+        let min_half_period =
+            (self.config.frame_rate_hz / (2.0 * self.config.max_rate_hz * 1.4)).max(2.0);
+        let mut half_periods = [0.0_f32; 64];
+        let mut hp_count = 0usize;
         let mut prev_crossing: Option<f32> = None;
-        let mut prev = self.detrended_cents[0] - mean;
+        let mut armed_sign: i8 = 0; // +1 after crossing above +hyst, -1 after crossing below -hyst
 
-        for (i, &val) in self.detrended_cents.iter().enumerate().take(len).skip(1) {
-            let curr = val - mean;
-            if prev <= 0.0 && curr > 0.0 {
+        let smoothed = |idx: usize| -> f32 {
+            let a = self.detrended_cents[idx.saturating_sub(1)] - mean;
+            let b = self.detrended_cents[idx] - mean;
+            let c = self.detrended_cents[(idx + 1).min(len - 1)] - mean;
+            0.25 * a + 0.5 * b + 0.25 * c
+        };
+
+        let mut prev = smoothed(0);
+        if prev >= hyst {
+            armed_sign = 1;
+        } else if prev <= -hyst {
+            armed_sign = -1;
+        }
+
+        for i in 1..len {
+            let curr = smoothed(i);
+            let crossed = if armed_sign <= 0 && curr >= hyst {
+                armed_sign = 1;
+                true
+            } else if armed_sign >= 0 && curr <= -hyst {
+                armed_sign = -1;
+                true
+            } else {
+                false
+            };
+
+            if crossed {
+                let target = if armed_sign > 0 { hyst } else { -hyst };
                 let frac = if (curr - prev).abs() > 1.0e-6 {
-                    -prev / (curr - prev)
+                    ((target - prev) / (curr - prev)).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
                 let crossing = (i - 1) as f32 + frac;
                 if let Some(pc) = prev_crossing {
-                    let p = crossing - pc;
-                    if p > 1.0 && period_count < periods.len() {
-                        periods[period_count] = p;
-                        period_count += 1;
+                    let hp = crossing - pc;
+                    if hp >= min_half_period && hp_count < half_periods.len() {
+                        half_periods[hp_count] = hp;
+                        hp_count += 1;
                     }
                 }
                 prev_crossing = Some(crossing);
@@ -207,29 +261,28 @@ impl VibratoTracker {
             prev = curr;
         }
 
-        if period_count == 0 {
+        // Require at least 2 half-periods so regularity can always be verified.
+        if hp_count < 2 {
             return (false, 0.0, 0.0);
         }
 
-        let active_periods = &periods[..period_count];
-        let mean_period = active_periods.iter().copied().sum::<f32>() / period_count as f32;
-        let rate_hz = self.config.frame_rate_hz / mean_period;
+        let active_hp = &half_periods[..hp_count];
+        let mean_hp = active_hp.iter().copied().sum::<f32>() / hp_count as f32;
+        let rate_hz = self.config.frame_rate_hz / (2.0 * mean_hp);
 
         if rate_hz < self.config.min_rate_hz || rate_hz > self.config.max_rate_hz {
             return (false, 0.0, 0.0);
         }
 
-        // Reject irregular pitch wobble: period std dev should be < 35% of mean period.
-        if period_count >= 2 {
-            let var = active_periods
-                .iter()
-                .map(|&p| (p - mean_period) * (p - mean_period))
-                .sum::<f32>()
-                / period_count as f32;
-            let cv = var.sqrt() / mean_period;
-            if cv > 0.35 {
-                return (false, 0.0, 0.0);
-            }
+        // Reject irregular pitch wobble: half-period std dev should be <= 35% of mean.
+        let var = active_hp
+            .iter()
+            .map(|&p| (p - mean_hp) * (p - mean_hp))
+            .sum::<f32>()
+            / hp_count as f32;
+        let cv = var.sqrt() / mean_hp;
+        if cv > 0.35 {
+            return (false, 0.0, 0.0);
         }
 
         (true, rate_hz, extent_cents)

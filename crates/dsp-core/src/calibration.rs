@@ -74,7 +74,12 @@ impl Default for CalibrationProfile {
 /// Compute noise-floor statistics from a slice of frame-level `dBFS` measurements
 /// captured during ~1.5–2.5 seconds of room silence.
 pub fn calibrate_noise_floor(frame_dbfs: &[f32]) -> NoiseFloorCalibration {
-    if frame_dbfs.is_empty() {
+    let mut sorted: Vec<f32> = frame_dbfs
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .collect();
+    if sorted.is_empty() {
         return NoiseFloorCalibration {
             median_dbfs: -60.0,
             p95_dbfs: -56.0,
@@ -82,7 +87,6 @@ pub fn calibrate_noise_floor(frame_dbfs: &[f32]) -> NoiseFloorCalibration {
         };
     }
 
-    let mut sorted = frame_dbfs.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
     let median_dbfs = sorted[sorted.len() / 2];
     let p95_idx = ((sorted.len() as f32 * 0.95).floor() as usize).min(sorted.len() - 1);
@@ -119,6 +123,21 @@ pub fn evaluate_speaker_bleed(baseline_samples: &[f32], playback_samples: &[f32]
 /// Generate a deterministic Hann-tapered logarithmic swept-sine chirp (`300 Hz -> 4000 Hz`)
 /// suitable for robust acoustic or loopback round-trip latency estimation.
 pub fn generate_latency_chirp(sample_rate: f32, duration_ms: f32, amplitude: f32) -> Vec<f32> {
+    let sample_rate = if sample_rate.is_finite() && sample_rate >= 8_000.0 {
+        sample_rate.min(384_000.0)
+    } else {
+        48_000.0
+    };
+    let duration_ms = if duration_ms.is_finite() && duration_ms > 0.0 {
+        duration_ms.clamp(10.0, 2000.0)
+    } else {
+        220.0
+    };
+    let amplitude = if amplitude.is_finite() {
+        amplitude.clamp(0.0, 1.0)
+    } else {
+        0.45
+    };
     let len = ((duration_ms * 0.001 * sample_rate).round() as usize).max(64);
     let f0 = 300.0_f64;
     let f1 = 4000.0_f64;
@@ -152,7 +171,13 @@ pub fn estimate_round_trip_latency(
     sample_rate: f32,
     max_lag_ms: f32,
 ) -> LatencyCalibration {
-    if reference_chirp.is_empty() || recorded.len() < reference_chirp.len() {
+    if reference_chirp.is_empty()
+        || recorded.len() < reference_chirp.len()
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || !max_lag_ms.is_finite()
+        || max_lag_ms < 0.0
+    {
         return LatencyCalibration {
             rtt_samples: 0,
             rtt_ms: 0.0,
