@@ -172,6 +172,7 @@ fn parse_part_measures(part_body: &str) -> (Vec<MidiMelodyNote>, f32, u32) {
         }
 
         // Walk <note>, <backup>, and <forward> in measure order
+        let mut measure_max_beat = cursor_beats;
         let mut cur = 0usize;
         while cur < measure.len() {
             let next_note = measure[cur..].find("<note");
@@ -251,6 +252,7 @@ fn parse_part_measures(part_body: &str) -> (Vec<MidiMelodyNote>, f32, u32) {
                     }
                     if note_xml.contains("<rest") {
                         cursor_beats += dur_beats;
+                        measure_max_beat = measure_max_beat.max(cursor_beats);
                         continue;
                     }
 
@@ -281,9 +283,11 @@ fn parse_part_measures(part_body: &str) -> (Vec<MidiMelodyNote>, f32, u32) {
                     }
 
                     cursor_beats += dur_beats;
+                    measure_max_beat = measure_max_beat.max(cursor_beats);
                 }
             }
         }
+        cursor_beats = measure_max_beat;
     }
 
     (notes, bpm, beats_per_bar)

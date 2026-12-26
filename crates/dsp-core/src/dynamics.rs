@@ -74,19 +74,20 @@ impl PitchVolumeCoupler {
 
     /// Push one frame (`Some(midi)` if voiced, plus current short-term `rms_dbfs`).
     pub fn push(&mut self, midi: Option<f32>, rms_dbfs: f32) -> CouplingMetrics {
-        // Exponentially smooth RMS (~50 ms time constant at 187.5 Hz frame rate).
-        let alpha = 0.12_f32;
-        let db = match self.smoothed_dbfs {
-            Some(prev) => prev + alpha * (rms_dbfs - prev),
-            None => rms_dbfs,
-        };
-        self.smoothed_dbfs = Some(db);
-
+        // Only smooth and record on voiced finite frames so silence doesn't drag down the baseline.
         if let Some(m) = midi {
-            if self.observations.len() >= self.config.max_observations {
-                self.observations.pop_front();
+            if m.is_finite() && rms_dbfs.is_finite() {
+                let alpha = 0.12_f32;
+                let db = match self.smoothed_dbfs {
+                    Some(prev) => prev + alpha * (rms_dbfs - prev),
+                    None => rms_dbfs,
+                };
+                self.smoothed_dbfs = Some(db);
+                if self.observations.len() >= self.config.max_observations {
+                    self.observations.pop_front();
+                }
+                self.observations.push_back((m, db));
             }
-            self.observations.push_back((m, db));
         }
 
         self.metrics()
