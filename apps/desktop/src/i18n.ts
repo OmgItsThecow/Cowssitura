@@ -134,8 +134,7 @@ export function localizeArchetype(lang: Lang, archetype: string): string {
   return map[archetype] ?? archetype.toUpperCase();
 }
 
-export const STRINGS: Record<Lang, Record<string, string>> = {
-  en: {
+const EN_STRINGS = {
     // Header
     "nav.practice": "Practice",
     "nav.looper": "Phrase Looper",
@@ -502,9 +501,64 @@ export const STRINGS: Record<Lang, Record<string, string>> = {
     "guided.s5.sessionsCount": "{n} sessions completed",
 
     "guided.shortcuts": "Space Start / Play · Esc Stop",
-  },
 
-  es: {
+    // Guided Beginner Flow (Phase 2)
+    "guided.stepper.ariaLabel": "Guided practice steps",
+    "guided.stepper.statusCompleted": "Completed",
+    "guided.stepper.statusSkipped": "Skipped",
+    "guided.stepper.statusStale": "Re-check recommended",
+    "guided.stepper.statusCurrent": "Current step",
+
+    "guided.s1.micRecoveryTitle": "Microphone access needed",
+    "guided.s1.micRecoveryBody": "Cowssitura couldn't open a microphone. Allow microphone access in your system settings and try again, or continue in ear-training mode without a mic.",
+    "guided.s1.micHintWin": "Windows: Open Settings → Privacy & security → Microphone and enable access for desktop apps.",
+    "guided.s1.micHintMac": "macOS: Open System Settings → Privacy & Security → Microphone and enable Cowssitura.",
+    "guided.s1.micHintIos": "iOS: Open Settings → Cowssitura and turn on Microphone access.",
+    "guided.s1.micHintLinux": "Check your system audio/privacy settings to ensure a microphone is connected and permitted.",
+    "guided.s1.retryMic": "Retry Mic",
+    "guided.s1.retryingMic": "Checking mic...",
+    "guided.s1.earOnly": "Continue without mic (ear training only)",
+    "guided.s1.earOnlyBadge": "Ear Training Only (No Mic)",
+    "guided.s1.earOnlyStatus": "Ear-training mode — no microphone active",
+    "guided.s2.earOnlyHint": "No microphone is connected. Pick a comfortable starting range below to continue ear training.",
+    "guided.s4.earOnlyPlaying": "Ear-training mode — listen and hum along by ear",
+
+    "guided.s1.safeMonTitle": "Safe Monitoring Active · Live playback muted",
+    "guided.s1.safeMonBody": "Your audio delay measured {ms} ms (over 12 ms). Hearing your own voice with more than 12 ms delay feels like an echo, so Cowssitura automatically turned direct voice monitoring off. You'll still hear the piano and warm-up tone clearly.",
+    "guided.s1.monMutedSafe": "Safe Mode · Live Playback Muted",
+
+    "guided.s1.deviceChanged": "Audio input changed ({prev} → {curr}). Re-check your mic & delay to prevent echo.",
+    "guided.s1.deviceChangedNoMic": "Your previous microphone ({prev}) is no longer connected. Re-check your audio setup.",
+    "guided.s1.recheckAudio": "Re-check Audio",
+    "guided.s1.dismiss": "Dismiss",
+
+    "guided.jargon.audioDelay": "Audio Delay",
+    "guided.jargon.voiceLock": "Voice Lock",
+    "guided.jargon.pitchTarget": "Pitch Target",
+    "guided.jargon.vocalBridge": "Vocal Bridge",
+    "guided.jargon.refTone": "Reference Tone",
+
+    "guided.tip.rtt.aria": "Explain Audio Delay (RTT)",
+    "guided.tip.rtt.title": "Audio Delay (RTT)",
+    "guided.tip.rtt.body": "Time between singing and hearing yourself. Over 12 ms feels like echo, so live playback is muted.",
+    "guided.tip.voiceLock.aria": "Explain Voice Lock (NSDF and clarity gating)",
+    "guided.tip.voiceLock.title": "Voice Lock (NSDF / Clarity Gating)",
+    "guided.tip.voiceLock.body": "Filters room noise so the pitch line moves only when you sing clearly.",
+    "guided.tip.pitchTarget.aria": "Explain Pitch Target (pitch corridor and cents)",
+    "guided.tip.pitchTarget.title": "Pitch Target (Pitch Corridor / Cents)",
+    "guided.tip.pitchTarget.body": "The green lane shows when your voice is steady on the target note.",
+    "guided.tip.vocalBridge.aria": "Explain Vocal Bridge (passaggio)",
+    "guided.tip.vocalBridge.title": "Vocal Bridge (Passaggio)",
+    "guided.tip.vocalBridge.body": "The pitch area where your voice naturally shifts between chest and head voice.",
+    "guided.tip.refTone.aria": "Explain Reference Tone (drone and tanpura)",
+    "guided.tip.refTone.title": "Reference Tone (Drone / Tanpura)",
+    "guided.tip.refTone.body": "A steady background note that anchors your ear while warming up.",
+
+    "guided.canvas.noteAxis": "NOTE",
+    "guided.canvas.targetLane": "TARGET",
+} as const;
+
+const ES_STRINGS: Record<keyof typeof EN_STRINGS, string> = {
     // Header
     "nav.practice": "Práctica",
     "nav.looper": "Bucle de Frases",
@@ -871,7 +925,66 @@ export const STRINGS: Record<Lang, Record<string, string>> = {
     "guided.s5.sessionsCount": "{n} sesiones completadas",
 
     "guided.shortcuts": "Espacio Iniciar · Esc Detener",
-  },
+
+    // Guided Beginner Flow (Phase 2)
+    "guided.stepper.ariaLabel": "Pasos de práctica guiada",
+    "guided.stepper.statusCompleted": "Completado",
+    "guided.stepper.statusSkipped": "Omitido",
+    "guided.stepper.statusStale": "Se recomienda revisar",
+    "guided.stepper.statusCurrent": "Paso actual",
+
+    "guided.s1.micRecoveryTitle": "Se necesita acceso al micrófono",
+    "guided.s1.micRecoveryBody": "Cowssitura no pudo abrir un micrófono. Permite el acceso en los ajustes de tu sistema e intenta de nuevo, o continúa sin micrófono en modo de entrenamiento auditivo.",
+    "guided.s1.micHintWin": "Windows: Abre Configuración → Privacidad y seguridad → Micrófono y activa el acceso para aplicaciones de escritorio.",
+    "guided.s1.micHintMac": "macOS: Abre Configuración del Sistema → Privacidad y seguridad → Micrófono y activa Cowssitura.",
+    "guided.s1.micHintIos": "iOS: Abre Ajustes → Cowssitura y activa el acceso al Micrófono.",
+    "guided.s1.micHintLinux": "Revisa los ajustes de audio y privacidad de tu sistema para asegurar que el micrófono esté conectado y permitido.",
+    "guided.s1.retryMic": "Reintentar Mic",
+    "guided.s1.retryingMic": "Revisando mic...",
+    "guided.s1.earOnly": "Continuar sin mic (solo oído)",
+    "guided.s1.earOnlyBadge": "Solo Entrenamiento Auditivo",
+    "guided.s1.earOnlyStatus": "Modo solo oído — micrófono desactivado",
+    "guided.s2.earOnlyHint": "No hay micrófono conectado. Elige un rango inicial cómodo abajo para continuar el entrenamiento auditivo.",
+    "guided.s4.earOnlyPlaying": "Modo solo oído — escucha y tararea de oído",
+
+    "guided.s1.safeMonTitle": "Monitoreo Seguro Activo · Voz en vivo silenciada",
+    "guided.s1.safeMonBody": "Tu retraso de audio midió {ms} ms (más de 12 ms). Escuchar tu propia voz con más de 12 ms se siente como eco, por eso Cowssitura apagó automáticamente el monitoreo directo. Seguirás escuchando el piano y el tono guía con claridad.",
+    "guided.s1.monMutedSafe": "Modo Seguro · Voz Silenciada",
+
+    "guided.s1.deviceChanged": "Cambió tu micrófono ({prev} → {curr}). Revisa tu audio y retraso para evitar eco.",
+    "guided.s1.deviceChangedNoMic": "Tu micrófono anterior ({prev}) ya no está conectado. Revisa tu configuración de audio.",
+    "guided.s1.recheckAudio": "Revisar Audio",
+    "guided.s1.dismiss": "Ocultar",
+
+    "guided.jargon.audioDelay": "Retraso de audio",
+    "guided.jargon.voiceLock": "Detección de voz",
+    "guided.jargon.pitchTarget": "Guía de afinación",
+    "guided.jargon.vocalBridge": "Cambio de registro",
+    "guided.jargon.refTone": "Tono guía",
+
+    "guided.tip.rtt.aria": "Explicar Retraso de audio (RTT)",
+    "guided.tip.rtt.title": "Retraso de audio (RTT)",
+    "guided.tip.rtt.body": "Tiempo entre cantar y escucharte. Más de 12 ms se siente como eco, por eso silenciamos tu voz en vivo.",
+    "guided.tip.voiceLock.aria": "Explicar Detección de voz (NSDF y claridad)",
+    "guided.tip.voiceLock.title": "Detección de voz (NSDF / Claridad)",
+    "guided.tip.voiceLock.body": "Filtra el ruido de la habitación para que la línea de afinación solo se mueva cuando cantas con claridad.",
+    "guided.tip.pitchTarget.aria": "Explicar Guía de afinación (corredor y cents)",
+    "guided.tip.pitchTarget.title": "Guía de afinación (Corredor / Cents)",
+    "guided.tip.pitchTarget.body": "La franja verde muestra cuándo tu voz se mantiene estable en la nota objetivo.",
+    "guided.tip.vocalBridge.aria": "Explicar Cambio de registro (passaggio)",
+    "guided.tip.vocalBridge.title": "Cambio de registro (Passaggio)",
+    "guided.tip.vocalBridge.body": "La zona de notas donde tu voz cambia de forma natural entre voz de pecho y voz de cabeza.",
+    "guided.tip.refTone.aria": "Explicar Tono guía (bordón y tanpura)",
+    "guided.tip.refTone.title": "Tono guía (Bordón / Tanpura)",
+    "guided.tip.refTone.body": "Una nota constante de fondo que ancla tu oído mientras calientas la voz.",
+
+    "guided.canvas.noteAxis": "NOTA",
+    "guided.canvas.targetLane": "META",
+};
+
+export const STRINGS: Record<Lang, Record<string, string>> = {
+  en: EN_STRINGS,
+  es: ES_STRINGS,
 };
 
 export function tr(lang: Lang, key: string, vars?: Record<string, string | number>): string {

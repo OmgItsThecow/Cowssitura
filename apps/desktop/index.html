@@ -22,7 +22,7 @@
         </div>
 
         <div id="step-stepper" class="stepper" aria-label="Setup Progress"></div>
-        <nav id="guided-stepper" class="guided-stepper" aria-label="Guided Progress"></nav>
+        <nav id="guided-stepper" class="guided-stepper" aria-label="Guided Progress" data-i18n-aria-label="guided.stepper.ariaLabel"></nav>
 
         <div class="header-right">
           <div class="exp-switch" role="group" aria-label="Language">
@@ -73,6 +73,14 @@
       <!-- ================================================================ -->
       <div id="screen-guided" class="guided-stage">
         <div class="guided-shell">
+          <div id="guided-device-changed-banner" class="guided-device-banner hidden" role="status" aria-live="polite">
+            <span id="guided-device-changed-text" class="guided-device-banner-text"></span>
+            <div class="guided-device-banner-actions">
+              <button id="btn-guided-recheck-audio" class="btn btn-primary" type="button" data-i18n="guided.s1.recheckAudio">Re-check Audio</button>
+              <button id="btn-guided-dismiss-device-banner" class="btn btn-ghost" type="button" data-i18n="guided.s1.dismiss">Dismiss</button>
+            </div>
+          </div>
+
           <!-- STEP 1: Audio Check -->
           <section class="guided-pane" data-guided-pane="audio-check">
             <span class="kicker" data-i18n="guided.s1.kicker">STEP 1 OF 5 · AUDIO CHECK</span>
@@ -99,9 +107,45 @@
               <button id="btn-guided-connect" class="btn btn-primary btn-lg" type="button" data-i18n="guided.s1.connect">
                 Connect Audio
               </button>
-              <button id="btn-guided-rtt" class="btn btn-secondary" type="button" data-i18n="guided.s1.checkDelay">
-                Check Delay
-              </button>
+              <div class="guided-tip-inline">
+                <button id="btn-guided-rtt" class="btn btn-secondary" type="button" data-i18n="guided.s1.checkDelay">
+                  Check Delay
+                </button>
+                <button
+                  type="button"
+                  class="guided-tip-btn"
+                  id="tip-btn-rtt"
+                  interestfor="tip-rtt"
+                  popovertarget="tip-rtt"
+                  popovertargetaction="show"
+                  aria-expanded="false"
+                  aria-controls="tip-rtt"
+                  data-i18n-aria-label="guided.tip.rtt.aria"
+                ><span aria-hidden="true">?</span></button>
+                <div id="tip-rtt" class="guided-tip-popover" popover="hint" role="tooltip">
+                  <strong class="guided-tip-title" data-i18n="guided.tip.rtt.title">Audio Delay (RTT)</strong>
+                  <p class="guided-tip-body" data-i18n="guided.tip.rtt.body">Time between singing and hearing yourself. Over 12 ms feels like echo, so live playback is muted.</p>
+                </div>
+              </div>
+            </div>
+
+            <div id="guided-mic-recovery" class="guided-recovery-card hidden" role="alert">
+              <div class="guided-recovery-head">
+                <strong data-i18n="guided.s1.micRecoveryTitle">Microphone access needed</strong>
+              </div>
+              <p class="guided-recovery-body" data-i18n="guided.s1.micRecoveryBody">
+                Cowssitura couldn't open a microphone. Allow microphone access in your system settings and try again, or continue in ear-training mode without a mic.
+              </p>
+              <p id="guided-mic-os-hint" class="guided-os-hint"></p>
+              <p id="guided-mic-error-detail" class="mono small-val hidden"></p>
+              <div class="guided-recovery-actions">
+                <button id="btn-guided-retry-mic" class="btn btn-primary" type="button" data-i18n="guided.s1.retryMic">
+                  Retry Mic
+                </button>
+                <button id="btn-guided-ear-only" class="btn btn-secondary" type="button" data-i18n="guided.s1.earOnly">
+                  Continue without mic (ear training only)
+                </button>
+              </div>
             </div>
 
             <div id="guided-meter-box" class="meter-box">
@@ -114,7 +158,30 @@
                 <span id="guided-monitor-badge" class="guided-monitor-badge muted" role="status" data-i18n="guided.s1.monSafe">
                   Safe Comfort Reverb
                 </span>
+                <span class="guided-tip-inline">
+                  <span class="small-label" data-i18n="guided.jargon.voiceLock">Voice Lock</span>
+                  <button
+                    type="button"
+                    class="guided-tip-btn"
+                    id="tip-btn-voice-lock"
+                    interestfor="tip-voice-lock"
+                    popovertarget="tip-voice-lock"
+                    popovertargetaction="show"
+                    aria-expanded="false"
+                    aria-controls="tip-voice-lock"
+                    data-i18n-aria-label="guided.tip.voiceLock.aria"
+                  ><span aria-hidden="true">?</span></button>
+                  <div id="tip-voice-lock" class="guided-tip-popover" popover="hint" role="tooltip">
+                    <strong class="guided-tip-title" data-i18n="guided.tip.voiceLock.title">Voice Lock (NSDF / Clarity Gating)</strong>
+                    <p class="guided-tip-body" data-i18n="guided.tip.voiceLock.body">Filters room noise so the pitch line moves only when you sing clearly.</p>
+                  </div>
+                </span>
               </div>
+            </div>
+
+            <div id="guided-safe-monitor-banner" class="guided-safe-monitor-banner hidden" role="status" aria-live="polite">
+              <strong id="guided-safe-monitor-title" class="guided-safe-monitor-title">Safe Monitoring Active · Live playback muted</strong>
+              <p id="guided-safe-monitor-body" class="guided-safe-monitor-body"></p>
             </div>
 
             <div id="guided-rtt-notice" class="result-banner hidden" aria-live="polite"></div>
@@ -161,8 +228,30 @@
               </div>
             </div>
 
+            <div id="guided-ear-only-banner" class="result-banner hidden" role="status" data-i18n="guided.s2.earOnlyHint">
+              No microphone is connected. Pick a comfortable starting range below to continue ear training.
+            </div>
+
             <div class="guided-range-bar">
               <span id="guided-range-summary" class="mono small-val" data-i18n="guided.s2.notSet">Range not set yet</span>
+              <span class="guided-tip-inline">
+                <span class="small-label" data-i18n="guided.jargon.vocalBridge">Vocal Bridge</span>
+                <button
+                  type="button"
+                  class="guided-tip-btn"
+                  id="tip-btn-bridge"
+                  interestfor="tip-bridge"
+                  popovertarget="tip-bridge"
+                  popovertargetaction="show"
+                  aria-expanded="false"
+                  aria-controls="tip-bridge"
+                  data-i18n-aria-label="guided.tip.vocalBridge.aria"
+                ><span aria-hidden="true">?</span></button>
+                <div id="tip-bridge" class="guided-tip-popover" popover="hint" role="tooltip">
+                  <strong class="guided-tip-title" data-i18n="guided.tip.vocalBridge.title">Vocal Bridge (Passaggio)</strong>
+                  <p class="guided-tip-body" data-i18n="guided.tip.vocalBridge.body">The pitch area where your voice naturally shifts between chest and head voice.</p>
+                </div>
+              </span>
               <button id="btn-guided-toggle-presets" class="link-btn" type="button" data-i18n="guided.s2.presetToggle">
                 Choose a preset range instead
               </button>
@@ -195,7 +284,24 @@
             </p>
 
             <div class="guided-warmup-bar">
-              <span id="guided-warmup-root" class="pill pill-live mono">Tone: C3</span>
+              <div class="guided-tip-inline">
+                <span id="guided-warmup-root" class="pill pill-live mono">Tone: C3</span>
+                <button
+                  type="button"
+                  class="guided-tip-btn"
+                  id="tip-btn-ref-tone"
+                  interestfor="tip-ref-tone"
+                  popovertarget="tip-ref-tone"
+                  popovertargetaction="show"
+                  aria-expanded="false"
+                  aria-controls="tip-ref-tone"
+                  data-i18n-aria-label="guided.tip.refTone.aria"
+                ><span aria-hidden="true">?</span></button>
+                <div id="tip-ref-tone" class="guided-tip-popover" popover="hint" role="tooltip">
+                  <strong class="guided-tip-title" data-i18n="guided.tip.refTone.title">Reference Tone (Drone / Tanpura)</strong>
+                  <p class="guided-tip-body" data-i18n="guided.tip.refTone.body">A steady background note that anchors your ear while warming up.</p>
+                </div>
+              </div>
               <span id="guided-warmup-timer" class="guided-timer mono">0:45</span>
             </div>
 
@@ -226,6 +332,24 @@
               <div class="guided-ex-meta">
                 <span id="guided-ex-key" class="pill pill-live mono">C4</span>
                 <span id="guided-ex-phonetic" class="cue-phonetic">"Mum"</span>
+                <span class="guided-tip-inline">
+                  <span class="small-label" data-i18n="guided.jargon.pitchTarget">Pitch Target</span>
+                  <button
+                    type="button"
+                    class="guided-tip-btn"
+                    id="tip-btn-pitch-target"
+                    interestfor="tip-pitch-target"
+                    popovertarget="tip-pitch-target"
+                    popovertargetaction="show"
+                    aria-expanded="false"
+                    aria-controls="tip-pitch-target"
+                    data-i18n-aria-label="guided.tip.pitchTarget.aria"
+                  ><span aria-hidden="true">?</span></button>
+                  <div id="tip-pitch-target" class="guided-tip-popover" popover="hint" role="tooltip">
+                    <strong class="guided-tip-title" data-i18n="guided.tip.pitchTarget.title">Pitch Target (Pitch Corridor / Cents)</strong>
+                    <p class="guided-tip-body" data-i18n="guided.tip.pitchTarget.body">The green lane shows when your voice is steady on the target note.</p>
+                  </div>
+                </span>
               </div>
               <div class="guided-loop-chips">
                 <span id="guided-loop-1" class="loop-step"><span class="loop-num">1</span> <span data-i18n="loop.b.1">Listen</span></span>
@@ -266,7 +390,24 @@
 
             <div class="guided-summary-grid">
               <div class="stat-box">
-                <span class="small-label" data-i18n="guided.s5.metricTarget">PITCH TARGET</span>
+                <span class="guided-tip-inline">
+                  <span class="small-label" data-i18n="guided.s5.metricTarget">PITCH TARGET</span>
+                  <button
+                    type="button"
+                    class="guided-tip-btn"
+                    id="tip-btn-pitch-target-s5"
+                    interestfor="tip-pitch-target-s5"
+                    popovertarget="tip-pitch-target-s5"
+                    popovertargetaction="show"
+                    aria-expanded="false"
+                    aria-controls="tip-pitch-target-s5"
+                    data-i18n-aria-label="guided.tip.pitchTarget.aria"
+                  ><span aria-hidden="true">?</span></button>
+                  <div id="tip-pitch-target-s5" class="guided-tip-popover" popover="hint" role="tooltip">
+                    <strong class="guided-tip-title" data-i18n="guided.tip.pitchTarget.title">Pitch Target (Pitch Corridor / Cents)</strong>
+                    <p class="guided-tip-body" data-i18n="guided.tip.pitchTarget.body">The green lane shows when your voice is steady on the target note.</p>
+                  </div>
+                </span>
                 <span id="guided-sum-target-val" class="mono stat-val">--</span>
               </div>
               <div class="stat-box">

@@ -4,6 +4,7 @@ import {
   isGuidedRangePresetId,
   isGuidedStepId,
   isStepStatus,
+  type AudioDeviceInfo,
   type GuidedDetectedRange,
   type GuidedProgress,
   type GuidedStepId,
@@ -52,6 +53,7 @@ export function createDefaultGuidedProgress(): GuidedProgress {
     steps,
     calibratedRttMs: null,
     lastInputDeviceLabel: null,
+    lastDefaultInputDeviceLabel: null,
     detectedRange: null,
     completedSessionsCount: 0,
     lastSessionDateIso: null,
@@ -120,6 +122,12 @@ export function loadGuidedProgress(): GuidedProgress {
         ? obj.lastInputDeviceLabel
         : null;
 
+    const lastDefaultInputDeviceLabel =
+      typeof obj.lastDefaultInputDeviceLabel === "string" &&
+      obj.lastDefaultInputDeviceLabel.length > 0
+        ? obj.lastDefaultInputDeviceLabel
+        : null;
+
     const completedSessionsCount =
       typeof obj.completedSessionsCount === "number" &&
       Number.isFinite(obj.completedSessionsCount) &&
@@ -138,6 +146,7 @@ export function loadGuidedProgress(): GuidedProgress {
       steps,
       calibratedRttMs,
       lastInputDeviceLabel,
+      lastDefaultInputDeviceLabel,
       detectedRange: parseDetectedRange(obj.detectedRange),
       completedSessionsCount,
       lastSessionDateIso,
@@ -153,4 +162,55 @@ export function saveGuidedProgress(progress: GuidedProgress): void {
   } catch {
     // Ignore restricted WebView storage errors
   }
+}
+
+export interface InputDeviceChangeCheck {
+  changed: boolean;
+  previousLabel: string | null;
+  currentLabel: string | null;
+}
+
+export function resolveCurrentInputDeviceLabel(
+  inputs: readonly AudioDeviceInfo[],
+  preferredName?: string | null
+): string | null {
+  if (preferredName && inputs.some((d) => d.name === preferredName)) {
+    return preferredName;
+  }
+  return inputs.find((d) => d.is_default)?.name ?? inputs[0]?.name ?? null;
+}
+
+export function detectInputDeviceChange(
+  progress: GuidedProgress,
+  inputs: readonly AudioDeviceInfo[],
+  selectedInputLabel?: string | null
+): InputDeviceChangeCheck {
+  const status = progress.steps["audio-check"];
+  const prev = progress.lastInputDeviceLabel;
+  if ((status !== "completed" && status !== "stale") || !prev) {
+    return {
+      changed: false,
+      previousLabel: prev,
+      currentLabel: resolveCurrentInputDeviceLabel(inputs, selectedInputLabel),
+    };
+  }
+
+  const defaultInput = inputs.find((d) => d.is_default)?.name ?? inputs[0]?.name ?? null;
+  const prevStillPresent = inputs.some((d) => d.name === prev);
+
+  if (!prevStillPresent) {
+    return { changed: true, previousLabel: prev, currentLabel: defaultInput };
+  }
+  if (
+    defaultInput !== null &&
+    progress.lastDefaultInputDeviceLabel &&
+    defaultInput !== progress.lastDefaultInputDeviceLabel
+  ) {
+    return { changed: true, previousLabel: prev, currentLabel: defaultInput };
+  }
+  if (selectedInputLabel && selectedInputLabel !== prev) {
+    return { changed: true, previousLabel: prev, currentLabel: selectedInputLabel };
+  }
+
+  return { changed: false, previousLabel: prev, currentLabel: prev };
 }

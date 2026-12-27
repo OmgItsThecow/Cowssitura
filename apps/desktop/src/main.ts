@@ -1,10 +1,12 @@
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import {
+  detectInputDeviceChange,
   loadGuidedProgress,
   safeInvoke,
   saveGuidedProgress,
   setApiErrorReporter,
+  type InputDeviceChangeCheck,
 } from "./api";
 import { drawCorridorCanvas, drawDroneCanvas } from "./canvas/corridor";
 import { drawMeter, drawRangeMap, midiToName } from "./canvas/helpers";
@@ -29,6 +31,7 @@ import {
   isDroneVoicing,
   isMonitoringMode,
   type AppMode,
+  type AudioDeviceInfo,
   type AudioDeviceList,
   type CalibrationProfile,
   type ChromaticStep,
@@ -73,6 +76,7 @@ const GUIDED_SEQUENCE = [
 const TARGET_FRAMES = 20;
 const EXP_STORAGE_KEY = "cowssitura_experience_mode";
 const GUIDED_WARMUP_SECS = 45;
+const SAFE_MONITOR_MAX_RTT_MS = 12;
 
 const GUIDED_RANGE_PRESETS: Record<
   GuidedRangePresetId,
@@ -130,6 +134,9 @@ let viewEpoch = 0;
 let currentStep = 0;
 let engineRunning = false;
 let startEnginePromise: Promise<boolean> | null = null;
+let lastStartEngineError: string | null = null;
+let lastKnownInputDevices: AudioDeviceInfo[] = [];
+let lastDeviceListError: string | null = null;
 let activeSampleRate = 48000;
 let savedCalibration: CalibrationProfile | null = null;
 let noiseGateDbfs = -52.0;
@@ -332,6 +339,26 @@ async function setLanguage(lang: Lang): Promise<void> {
     const key = el.getAttribute("data-i18n-html");
     if (key) el.innerHTML = t(key);
   });
+  document.querySelectorAll<HTMLElement>("[data-i18n-aria-label]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-aria-label");
+    if (key) el.setAttribute("aria-label", t(key));
+  });
+
+  const defSuffix = t("s1.defaultSuffix");
+  for (const selId of [
+    "select-input",
+    "select-output",
+    "guided-select-input",
+    "guided-select-output",
+  ]) {
+    const sel = document.getElementById(selId) as HTMLSelectElement | null;
+    if (!sel) continue;
+    for (const opt of Array.from(sel.options)) {
+      const devName = opt.dataset.deviceName;
+      if (!devName) continue;
+      opt.textContent = opt.dataset.isDefault === "true" ? `${devName}${defSuffix}` : devName;
+    }
+  }
 
   const setupBtn = $("btn-open-setup");
   setupBtn.textContent = engineRunning
@@ -544,6 +571,230 @@ function percentileSorted(values: number[], q: number): number {
   return sorted[idx];
 }
 
+function getActiveInputDeviceLabel(): string | null {
+  const gSel = document.getElementById("guided-select-input") as HTMLSelectElement | null;
+  if (gSel && gSel.value) return gSel.value;
+  const sSel = document.getElementById("select-input") as HTMLSelectElement | null;
+  if (sSel && sSel.value) return sSel.value;
+  return savedCalibration?.input_device_name ?? null;
+}
+
+function getDefaultInputDeviceLabel(): string | null {
+  return (
+    lastKnownInputDevices.find((d) => d.is_default)?.name ??
+    lastKnownInputDevices[0]?.name ??
+    null
+  );
+}
+
+function detectPlatformHintKey(): string {
+  const ua = navigator.userAgent.toLowerCase();
+  if (/iphone|ipad|ipod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) {
+    return "guided.s1.micHintIos";
+  }
+  if (ua.includes("mac")) return "guided.s1.micHintMac";
+  if (ua.includes("win")) return "guided.s1.micHintWin";
+  return "guided.s1.micHintLinux";
+}
+
+function initGuidedTooltips(): void {
+  const supportsPopover = Object.hasOwn(HTMLElement.prototype, "popover");
+  const supportsInterest = "interestForElement" in HTMLButtonElement.prototype;
+  const supportsAnchorPos =
+    typeof CSS !== "undefined" &&
+    typeof CSS.supports === "function" &&
+    CSS.supports("position-area: block-start");
+
+  let supportsHintPopover = false;
+  if (supportsPopover) {
+    const probe = document.createElement("div") as HTMLElement & { popover?: string };
+    probe.popover = "hint";
+    supportsHintPopover = probe.popover === "hint";
+  }
+
+  const positionPopoverFallback = (pop: HTMLElement, trigger: HTMLElement | null): void => {
+    if (supportsAnchorPos || !trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const popW = Math.min(290, vw - 24);
+    pop.style.maxWidth = `${popW}px`;
+    const popH = pop.offsetHeight || 96;
+    const margin = 12;
+
+    let top = rect.top - popH - 8;
+    if (top < margin) {
+      top = Math.min(vh - popH - margin, rect.bottom + 8);
+    }
+    top = Math.max(margin, top);
+
+    let left = rect.left + rect.width / 2 - popW / 2;
+    left = Math.max(margin, Math.min(vw - popW - margin, left));
+
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.left = `${Math.round(left)}px`;
+  };
+
+  if (supportsPopover && !supportsHintPopover) {
+    document.addEventListener(
+      "beforetoggle",
+      (ev: Event) => {
+        const target = ev.target as (HTMLElement & { popover?: string }) | null;
+        const toggleEv = ev as Event & { newState?: string };
+        if (!target || !target.classList.contains("guided-tip-popover")) return;
+        if (toggleEv.newState === "open" && target.getAttribute("popover") === "hint") {
+          target.popover = "auto";
+        }
+      },
+      true
+    );
+  }
+
+  if (supportsPopover) {
+    document.addEventListener(
+      "toggle",
+      (ev: Event) => {
+        const target = ev.target as HTMLElement | null;
+        if (!target || !target.id || !target.classList.contains("guided-tip-popover")) return;
+        const toggleEv = ev as Event & { newState?: string };
+        const isOpen = toggleEv.newState === "open";
+        const trigger = document.querySelector<HTMLElement>(
+          `.guided-tip-btn[popovertarget="${CSS.escape(target.id)}"]`
+        );
+        if (trigger) {
+          trigger.setAttribute("aria-expanded", String(isOpen));
+        }
+        if (isOpen) {
+          positionPopoverFallback(target, trigger);
+        }
+      },
+      true
+    );
+  }
+
+  const triggers = Array.from(document.querySelectorAll<HTMLButtonElement>(".guided-tip-btn"));
+  for (const btn of triggers) {
+    const targetId = btn.getAttribute("popovertarget") ?? btn.getAttribute("interestfor");
+    if (!targetId) continue;
+    const pop = document.getElementById(targetId) as
+      | (HTMLElement & { showPopover?: () => void; hidePopover?: () => void })
+      | null;
+    if (!pop) continue;
+
+    let openTimer: number | null = null;
+    let closeTimer: number | null = null;
+
+    const clearTimers = () => {
+      if (openTimer !== null) {
+        clearTimeout(openTimer);
+        openTimer = null;
+      }
+      if (closeTimer !== null) {
+        clearTimeout(closeTimer);
+        closeTimer = null;
+      }
+    };
+
+    const showTip = () => {
+      if (supportsPopover && pop.showPopover) {
+        try {
+          if (!pop.matches(":popover-open")) {
+            pop.showPopover();
+          }
+        } catch {
+          pop.classList.add("is-open");
+          btn.setAttribute("aria-expanded", "true");
+          positionPopoverFallback(pop, btn);
+        }
+      } else {
+        document.querySelectorAll<HTMLElement>(".guided-tip-popover.is-open").forEach((other) => {
+          if (other !== pop) other.classList.remove("is-open");
+        });
+        pop.classList.add("is-open");
+        btn.setAttribute("aria-expanded", "true");
+        positionPopoverFallback(pop, btn);
+      }
+    };
+
+    const hideTip = () => {
+      if (supportsPopover && pop.hidePopover) {
+        try {
+          if (pop.matches(":popover-open")) {
+            pop.hidePopover();
+          }
+        } catch {
+          pop.classList.remove("is-open");
+          btn.setAttribute("aria-expanded", "false");
+        }
+      } else {
+        pop.classList.remove("is-open");
+        btn.setAttribute("aria-expanded", "false");
+      }
+    };
+
+    if (!supportsPopover) {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (pop.classList.contains("is-open")) hideTip();
+        else showTip();
+      });
+    }
+
+    if (!supportsInterest) {
+      const scheduleOpen = () => {
+        clearTimers();
+        const anyOpen = Boolean(
+          document.querySelector(".guided-tip-popover:popover-open, .guided-tip-popover.is-open")
+        );
+        openTimer = window.setTimeout(showTip, anyOpen ? 0 : 180);
+      };
+      const scheduleClose = () => {
+        clearTimers();
+        closeTimer = window.setTimeout(hideTip, 120);
+      };
+
+      btn.addEventListener("pointerenter", scheduleOpen);
+      btn.addEventListener("pointerleave", scheduleClose);
+      btn.addEventListener("focus", showTip);
+      btn.addEventListener("blur", scheduleClose);
+      pop.addEventListener("pointerenter", clearTimers);
+      pop.addEventListener("pointerleave", scheduleClose);
+    }
+  }
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    document.querySelectorAll<HTMLElement>(".guided-tip-popover").forEach((pop) => {
+      const p = pop as HTMLElement & { hidePopover?: () => void };
+      if (supportsPopover && p.hidePopover && pop.matches(":popover-open")) {
+        try {
+          p.hidePopover();
+        } catch {
+          pop.classList.remove("is-open");
+        }
+      } else if (pop.classList.contains("is-open")) {
+        pop.classList.remove("is-open");
+      }
+    });
+  });
+
+  if (!supportsPopover) {
+    document.addEventListener("click", (ev) => {
+      const target = ev.target as Node | null;
+      document.querySelectorAll<HTMLElement>(".guided-tip-popover.is-open").forEach((pop) => {
+        if (target && (pop.contains(target) || (target as HTMLElement).closest?.(".guided-tip-btn"))) {
+          return;
+        }
+        pop.classList.remove("is-open");
+        const trigger = document.querySelector<HTMLElement>(
+          `.guided-tip-btn[popovertarget="${CSS.escape(pop.id)}"]`
+        );
+        if (trigger) trigger.setAttribute("aria-expanded", "false");
+      });
+    });
+  }
+}
+
 class GuidedFlowController {
   private progress: GuidedProgress = loadGuidedProgress();
   private active = false;
@@ -553,6 +804,184 @@ class GuidedFlowController {
   private guidedHighSamples: number[] = [];
   private lastExerciseFeedback: PhraseFeedback | null = null;
   private savedCurrentTake = false;
+  private micRecoveryVisible = false;
+  private micRecoveryError: string | null = null;
+  private earTrainingOnly = false;
+  private rttCheckState: "idle" | "checking" | "locked" | "retry" =
+    this.progress.calibratedRttMs !== null ? "locked" : "idle";
+  private deviceChangeInfo: InputDeviceChangeCheck | null = null;
+  private webAudioCtx: AudioContext | null = null;
+  private webAudioStopFn: (() => void) | null = null;
+
+  isEarTrainingOnly(): boolean {
+    return this.earTrainingOnly;
+  }
+
+  private ensureWebAudioContext(): AudioContext | null {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!this.webAudioCtx) {
+      this.webAudioCtx = new AudioCtx();
+    }
+    if (this.webAudioCtx.state === "suspended") {
+      void this.webAudioCtx.resume();
+    }
+    return this.webAudioCtx;
+  }
+
+  stopWebAudioFallback(): void {
+    if (this.webAudioStopFn) {
+      this.webAudioStopFn();
+      this.webAudioStopFn = null;
+    }
+  }
+
+  private startWebAudioDrone(rootMidi: number): boolean {
+    const ctx = this.ensureWebAudioContext();
+    if (!ctx) return false;
+    this.stopWebAudioFallback();
+
+    const now = ctx.currentTime;
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(0.0001, now);
+    master.gain.exponentialRampToValueAtTime(0.1, now + 0.18);
+    master.connect(ctx.destination);
+
+    const oscRoot = ctx.createOscillator();
+    oscRoot.type = "sine";
+    oscRoot.frequency.value = 440 * Math.pow(2, (rootMidi - 69) / 12);
+
+    const oscFifth = ctx.createOscillator();
+    oscFifth.type = "triangle";
+    oscFifth.frequency.value = 440 * Math.pow(2, (rootMidi + 7 - 69) / 12);
+    const fifthGain = ctx.createGain();
+    fifthGain.gain.value = 0.25;
+
+    oscRoot.connect(master);
+    oscFifth.connect(fifthGain);
+    fifthGain.connect(master);
+
+    oscRoot.start(now);
+    oscFifth.start(now);
+
+    this.webAudioStopFn = () => {
+      const tNow = ctx.currentTime;
+      try {
+        master.gain.cancelScheduledValues(tNow);
+        master.gain.setValueAtTime(Math.max(0.0001, master.gain.value), tNow);
+        master.gain.exponentialRampToValueAtTime(0.0001, tNow + 0.08);
+        oscRoot.stop(tNow + 0.1);
+        oscFifth.stop(tNow + 0.1);
+      } catch {
+        // Ignore already-stopped oscillators
+      }
+    };
+    return true;
+  }
+
+  playWebAudioExercisePreview(spec: ExerciseSpec, rootMidi: number, bpm: number): boolean {
+    const ctx = this.ensureWebAudioContext();
+    if (!ctx) return false;
+    this.stopWebAudioFallback();
+
+    const beatSec = 60 / Math.max(40, bpm);
+    const now = ctx.currentTime + 0.05;
+    const master = ctx.createGain();
+    master.gain.value = 0.12;
+    master.connect(ctx.destination);
+
+    const oscs: OscillatorNode[] = [];
+    for (const seg of spec.segments) {
+      const start = now + seg.start_beat * beatSec;
+      const dur = Math.max(0.15, seg.duration_beats * beatSec);
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sine";
+      const f0 = 440 * Math.pow(2, (rootMidi + seg.start_semitone - 69) / 12);
+      const f1 = 440 * Math.pow(2, (rootMidi + seg.end_semitone - 69) / 12);
+      osc.frequency.setValueAtTime(f0, start);
+      if (Math.abs(f1 - f0) > 0.1) {
+        osc.frequency.linearRampToValueAtTime(f1, start + dur);
+      }
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.exponentialRampToValueAtTime(0.85, start + 0.03);
+      g.gain.setValueAtTime(0.85, Math.max(start + 0.04, start + dur - 0.05));
+      g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+      osc.connect(g);
+      g.connect(master);
+      osc.start(start);
+      osc.stop(start + dur + 0.02);
+      oscs.push(osc);
+    }
+
+    $("guided-ex-status").textContent = t("guided.s4.earOnlyPlaying");
+    this.webAudioStopFn = () => {
+      for (const osc of oscs) {
+        try {
+          osc.stop();
+        } catch {
+          // Ignore already-stopped oscillators
+        }
+      }
+    };
+    return true;
+  }
+
+  showMicRecovery(errorMessage?: string | null): void {
+    this.micRecoveryVisible = true;
+    this.micRecoveryError = errorMessage && errorMessage.trim().length > 0 ? errorMessage : null;
+    this.refreshUI();
+  }
+
+  hideMicRecovery(): void {
+    this.micRecoveryVisible = false;
+    this.micRecoveryError = null;
+    this.earTrainingOnly = false;
+    this.refreshUI();
+  }
+
+  async enterEarTrainingOnlyMode(): Promise<void> {
+    this.earTrainingOnly = true;
+    this.micRecoveryVisible = false;
+    this.micRecoveryError = null;
+    currentMonitorMode = "Off";
+    dryMonitorAllowed = false;
+    updateMonitorButtons();
+    if (engineRunning) {
+      await setMonitoringMode("Off");
+    }
+    this.progress.steps["audio-check"] = "skipped";
+    saveGuidedProgress(this.progress);
+    await this.goToStep("range-check");
+    $("guided-range-presets").classList.remove("hidden");
+  }
+
+  setRttCheckState(state: "idle" | "checking" | "locked" | "retry"): void {
+    this.rttCheckState = state;
+    this.refreshUI();
+  }
+
+  checkAudioDeviceChangeOnStartup(inputs: readonly AudioDeviceInfo[]): void {
+    const check = detectInputDeviceChange(this.progress, inputs, getActiveInputDeviceLabel());
+    if (!check.changed) return;
+
+    this.progress.steps["audio-check"] = "stale";
+    saveGuidedProgress(this.progress);
+    this.deviceChangeInfo = check;
+
+    if (check.currentLabel && inputs.some((d) => d.name === check.currentLabel)) {
+      $<HTMLSelectElement>("guided-select-input").value = check.currentLabel;
+      $<HTMLSelectElement>("select-input").value = check.currentLabel;
+    }
+    this.refreshUI();
+  }
+
+  dismissDeviceChangeBanner(): void {
+    this.deviceChangeInfo = null;
+    this.refreshUI();
+  }
 
   getProgress(): GuidedProgress {
     return this.progress;
@@ -590,6 +1019,7 @@ class GuidedFlowController {
 
   async deactivate(): Promise<void> {
     if (!this.active) return;
+    this.stopWebAudioFallback();
     await this.onExitStep(this.progress.currentStep);
     this.active = false;
     this.syncDomAttributes();
@@ -604,6 +1034,12 @@ class GuidedFlowController {
       warmup: t("guided.stepper.warmup"),
       exercise: t("guided.stepper.exercise"),
       summary: t("guided.stepper.summary"),
+    };
+    const statusLabels: Record<StepStatus, string | null> = {
+      pending: null,
+      completed: t("guided.stepper.statusCompleted"),
+      skipped: t("guided.stepper.statusSkipped"),
+      stale: t("guided.stepper.statusStale"),
     };
     GUIDED_STEP_ORDER.forEach((stepId, idx) => {
       const status: StepStatus = this.progress.steps[stepId];
@@ -623,6 +1059,10 @@ class GuidedFlowController {
               ? "!"
               : String(idx + 1);
       btn.textContent = `${glyph} ${labels[stepId]}`;
+      const statusText = statusLabels[status] ?? (isCurrent ? t("guided.stepper.statusCurrent") : null);
+      const accessibleLabel = statusText ? `${labels[stepId]} (${statusText})` : labels[stepId];
+      btn.setAttribute("aria-label", accessibleLabel);
+      btn.title = accessibleLabel;
       btn.addEventListener("click", () => void this.goToStep(stepId));
       host.appendChild(btn);
     });
@@ -653,9 +1093,75 @@ class GuidedFlowController {
     };
     contBtn.textContent = t(ctaKeys[step]);
 
-    // Step 1 monitor badge
+    // Device-changed non-blocking banner
+    const devBanner = $("guided-device-changed-banner");
+    if (this.deviceChangeInfo?.changed && this.deviceChangeInfo.previousLabel) {
+      devBanner.classList.remove("hidden");
+      $("guided-device-changed-text").textContent = this.deviceChangeInfo.currentLabel
+        ? t("guided.s1.deviceChanged", {
+            prev: this.deviceChangeInfo.previousLabel,
+            curr: this.deviceChangeInfo.currentLabel,
+          })
+        : t("guided.s1.deviceChangedNoMic", {
+            prev: this.deviceChangeInfo.previousLabel,
+          });
+    } else {
+      devBanner.classList.add("hidden");
+    }
+
+    // Step 1: No-mic recovery card
+    const recCard = $("guided-mic-recovery");
+    recCard.classList.toggle("hidden", !this.micRecoveryVisible);
+    if (this.micRecoveryVisible) {
+      $("guided-mic-os-hint").textContent = t(detectPlatformHintKey());
+      const errEl = $("guided-mic-error-detail");
+      if (this.micRecoveryError) {
+        errEl.textContent = this.micRecoveryError;
+        errEl.classList.remove("hidden");
+      } else {
+        errEl.textContent = "";
+        errEl.classList.add("hidden");
+      }
+    }
+
+    // Step 1: High RTT (> 12 ms) safe-monitoring guard banner & RTT notice
+    const rttMs = this.progress.calibratedRttMs;
+    const isHighRtt = rttMs !== null && rttMs > SAFE_MONITOR_MAX_RTT_MS;
+    const safeMonBanner = $("guided-safe-monitor-banner");
+    if (isHighRtt && rttMs !== null) {
+      safeMonBanner.classList.remove("hidden");
+      $("guided-safe-monitor-title").textContent = t("guided.s1.safeMonTitle");
+      $("guided-safe-monitor-body").textContent = t("guided.s1.safeMonBody", {
+        ms: rttMs.toFixed(1),
+      });
+    } else {
+      safeMonBanner.classList.add("hidden");
+    }
+
+    const rttNotice = $("guided-rtt-notice");
+    if (this.rttCheckState === "checking") {
+      rttNotice.className = "result-banner";
+      rttNotice.textContent = t("guided.s1.checkingDelay");
+    } else if (this.rttCheckState === "retry") {
+      rttNotice.className = "result-banner warn";
+      rttNotice.textContent = t("guided.s1.rttRetry");
+    } else if (this.rttCheckState === "locked" && rttMs !== null && !isHighRtt) {
+      rttNotice.className = "result-banner ok";
+      rttNotice.textContent = t("s4.lockedDry", { ms: rttMs.toFixed(1) });
+    } else {
+      rttNotice.className = "result-banner hidden";
+      rttNotice.textContent = "";
+    }
+
+    // Step 1 monitor badge & idle audio status
     const badge = $("guided-monitor-badge");
-    if (currentMonitorMode === "Off") {
+    if (this.earTrainingOnly && !engineRunning) {
+      badge.className = "guided-monitor-badge warn";
+      badge.textContent = t("guided.s1.earOnlyBadge");
+    } else if (isHighRtt && currentMonitorMode === "Off") {
+      badge.className = "guided-monitor-badge warn";
+      badge.textContent = t("guided.s1.monMutedSafe");
+    } else if (currentMonitorMode === "Off") {
       badge.className = "guided-monitor-badge muted";
       badge.textContent = t("guided.s1.monOff");
     } else if (dryMonitorAllowed && currentMonitorMode === "DryAndReverb") {
@@ -666,9 +1172,31 @@ class GuidedFlowController {
       badge.textContent = t("guided.s1.monSafe");
     }
 
+    if (!engineRunning) {
+      $("guided-audio-status").textContent = this.earTrainingOnly
+        ? t("guided.s1.earOnlyStatus")
+        : t("guided.s1.idle");
+    }
+
     $("btn-guided-connect").textContent = engineRunning
       ? t("guided.s1.reconnect")
       : t("guided.s1.connect");
+
+    // Step 2 ear-only hint, range summary & localized idle statuses
+    $("guided-ear-only-banner").classList.toggle("hidden", !this.earTrainingOnly || engineRunning);
+    this.updateRangeButtons();
+    if (activeProfilerStage !== "LowRange") {
+      $("guided-low-status").textContent =
+        this.guidedLowSamples.length >= TARGET_FRAMES
+          ? t("guided.s2.captured")
+          : t("guided.s2.waiting");
+    }
+    if (activeProfilerStage !== "HighRange") {
+      $("guided-high-status").textContent =
+        this.guidedHighSamples.length >= TARGET_FRAMES
+          ? t("guided.s2.captured")
+          : t("guided.s2.waiting");
+    }
 
     // Step 2 range summary
     const rangeEl = $("guided-range-summary");
@@ -697,6 +1225,11 @@ class GuidedFlowController {
     wBtn.classList.toggle("btn-recording", droneEnabled);
     wBtn.setAttribute("aria-pressed", String(droneEnabled));
 
+    $("guided-warmup-status").textContent =
+      this.warmupRemainingSecs === 0 && this.progress.steps.warmup === "completed"
+        ? t("guided.s3.complete")
+        : "";
+
     // Step 4 exercise info
     if (selectedExercise) {
       const copy = exCopy(selectedExercise);
@@ -707,6 +1240,18 @@ class GuidedFlowController {
     $("btn-guided-ex-start").textContent = this.lastExerciseFeedback
       ? t("guided.s4.tryAgain")
       : t("guided.s4.start");
+    if (!this.earTrainingOnly || engineRunning) {
+      $("guided-ex-status").textContent = this.lastExerciseFeedback
+        ? localizeHeadline(this.lastExerciseFeedback.headline)
+        : t("guided.s4.idle");
+    }
+
+    // Step 5 summary
+    if (this.savedCurrentTake) {
+      const saveEl = $("guided-save-status");
+      saveEl.className = "result-banner ok";
+      saveEl.textContent = t("guided.s5.saved");
+    }
 
     // Step 5 summary
     if (this.lastExerciseFeedback) {
@@ -751,6 +1296,7 @@ class GuidedFlowController {
   async toggleWarmup(): Promise<void> {
     if (droneEnabled) {
       this.stopWarmupTimer();
+      this.stopWebAudioFallback();
       await applyDroneConfig(false);
       this.refreshUI();
       return;
@@ -760,7 +1306,16 @@ class GuidedFlowController {
     if (this.warmupRemainingSecs <= 0) {
       this.warmupRemainingSecs = GUIDED_WARMUP_SECS;
     }
-    await applyDroneConfig(true);
+    if (this.earTrainingOnly && !engineRunning) {
+      if (this.startWebAudioDrone(droneRootMidi)) {
+        droneEnabled = true;
+      }
+    } else {
+      await applyDroneConfig(true);
+      if (!droneEnabled && this.startWebAudioDrone(droneRootMidi)) {
+        droneEnabled = true;
+      }
+    }
     if (droneEnabled) {
       $("guided-warmup-status").textContent = "";
       this.stopWarmupTimer();
@@ -773,6 +1328,7 @@ class GuidedFlowController {
         this.updateWarmupTimerLabel();
         if (this.warmupRemainingSecs === 0) {
           this.stopWarmupTimer();
+          this.stopWebAudioFallback();
           void applyDroneConfig(false).then(() => {
             this.progress.steps.warmup = "completed";
             saveGuidedProgress(this.progress);
@@ -787,6 +1343,7 @@ class GuidedFlowController {
 
   resetWarmup(): void {
     this.stopWarmupTimer();
+    this.stopWebAudioFallback();
     this.warmupRemainingSecs = GUIDED_WARMUP_SECS;
     $("guided-warmup-status").textContent = "";
     this.updateWarmupTimerLabel();
@@ -796,7 +1353,15 @@ class GuidedFlowController {
   }
 
   async onEnterStep(step: GuidedStepId): Promise<void> {
-    if (step === "warmup") {
+    if (step === "audio-check") {
+      if (!engineRunning && !this.earTrainingOnly && (lastKnownInputDevices.length === 0 || lastDeviceListError)) {
+        this.showMicRecovery(lastDeviceListError);
+      }
+    } else if (step === "range-check") {
+      if (this.earTrainingOnly && !this.progress.detectedRange) {
+        $("guided-range-presets").classList.remove("hidden");
+      }
+    } else if (step === "warmup") {
       droneRootMidi = this.getWarmupRootMidi();
       this.warmupRemainingSecs = GUIDED_WARMUP_SECS;
       $("guided-warmup-status").textContent = "";
@@ -824,6 +1389,7 @@ class GuidedFlowController {
 
   async onExitStep(step: GuidedStepId): Promise<void> {
     this.stopWarmupTimer();
+    this.stopWebAudioFallback();
     if (step === "range-check") {
       if (engineRunning && activeProfilerStage !== "Idle") {
         await safeInvoke("set_profiler_stage", { stage: "Idle" }, { silent: true });
@@ -857,6 +1423,13 @@ class GuidedFlowController {
   async completeCurrentStep(): Promise<void> {
     const step = this.progress.currentStep;
     const idx = GUIDED_STEP_ORDER.indexOf(step);
+    if (step === "audio-check") {
+      const activeIn = getActiveInputDeviceLabel();
+      if (activeIn) this.progress.lastInputDeviceLabel = activeIn;
+      const defaultIn = getDefaultInputDeviceLabel();
+      if (defaultIn) this.progress.lastDefaultInputDeviceLabel = defaultIn;
+      this.deviceChangeInfo = null;
+    }
     if (step === "range-check" && !this.progress.detectedRange && !latestProfile) {
       await this.applyFallbackRangePreset("medium", false);
     }
@@ -922,20 +1495,26 @@ class GuidedFlowController {
     }
   }
 
-  recordAudioCheckResult(rttMs: number, inputLabel: string | null): void {
+  async recordAudioCheckResult(rttMs: number, inputLabel: string | null): Promise<void> {
     this.progress.calibratedRttMs = rttMs;
-    if (inputLabel) this.progress.lastInputDeviceLabel = inputLabel;
+    const resolvedLabel = inputLabel ?? getActiveInputDeviceLabel();
+    if (resolvedLabel) this.progress.lastInputDeviceLabel = resolvedLabel;
+    const defaultIn = getDefaultInputDeviceLabel();
+    if (defaultIn) this.progress.lastDefaultInputDeviceLabel = defaultIn;
+    this.deviceChangeInfo = null;
+    this.rttCheckState = "locked";
     this.progress.steps["audio-check"] = "completed";
-    saveGuidedProgress(this.progress);
 
-    const notice = $("guided-rtt-notice");
-    if (rttMs > 12) {
-      notice.className = "result-banner warn";
-      notice.textContent = t("guided.s1.highRtt", { ms: rttMs.toFixed(1) });
-    } else {
-      notice.className = "result-banner ok";
-      notice.textContent = t("s4.lockedDry", { ms: rttMs.toFixed(1) });
+    if (rttMs > SAFE_MONITOR_MAX_RTT_MS) {
+      dryMonitorAllowed = false;
+      currentMonitorMode = "Off";
+      updateMonitorButtons();
+      if (engineRunning) {
+        await setMonitoringMode("Off");
+      }
     }
+
+    saveGuidedProgress(this.progress);
     this.refreshUI();
   }
 
@@ -1201,8 +1780,17 @@ async function goToStep(stepIdx: number): Promise<void> {
 
 async function refreshDevices(): Promise<void> {
   const res = await safeInvoke<AudioDeviceList>("list_devices");
-  if (!res.ok) return;
+  if (!res.ok) {
+    lastDeviceListError = res.error;
+    lastKnownInputDevices = [];
+    if (isBeginner()) {
+      guidedFlow.showMicRecovery(res.error);
+    }
+    return;
+  }
+  lastDeviceListError = null;
   const list = res.data;
+  lastKnownInputDevices = list.inputs;
   const inSel = $<HTMLSelectElement>("select-input");
   const outSel = $<HTMLSelectElement>("select-output");
   const gInSel = $<HTMLSelectElement>("guided-select-input");
@@ -1214,37 +1802,51 @@ async function refreshDevices(): Promise<void> {
 
   const preferredIn = savedCalibration?.input_device_name ?? null;
   const preferredOut = savedCalibration?.output_device_name ?? null;
+  const hasPreferredIn = Boolean(preferredIn && list.inputs.some((d) => d.name === preferredIn));
+  const hasPreferredOut = Boolean(preferredOut && list.outputs.some((d) => d.name === preferredOut));
   const defSuffix = t("s1.defaultSuffix");
 
   for (const dev of list.inputs) {
     const label = `${dev.name}${dev.is_default ? defSuffix : ""}`;
-    const selected = preferredIn ? dev.name === preferredIn : dev.is_default;
+    const selected = hasPreferredIn ? dev.name === preferredIn : dev.is_default;
     const opt = document.createElement("option");
     opt.value = dev.name;
     opt.textContent = label;
+    opt.dataset.deviceName = dev.name;
+    opt.dataset.isDefault = String(dev.is_default);
     if (selected) opt.selected = true;
     inSel.appendChild(opt);
 
     const gOpt = document.createElement("option");
     gOpt.value = dev.name;
     gOpt.textContent = label;
+    gOpt.dataset.deviceName = dev.name;
+    gOpt.dataset.isDefault = String(dev.is_default);
     if (selected) gOpt.selected = true;
     gInSel.appendChild(gOpt);
   }
   for (const dev of list.outputs) {
     const label = `${dev.name}${dev.is_default ? defSuffix : ""}`;
-    const selected = preferredOut ? dev.name === preferredOut : dev.is_default;
+    const selected = hasPreferredOut ? dev.name === preferredOut : dev.is_default;
     const opt = document.createElement("option");
     opt.value = dev.name;
     opt.textContent = label;
+    opt.dataset.deviceName = dev.name;
+    opt.dataset.isDefault = String(dev.is_default);
     if (selected) opt.selected = true;
     outSel.appendChild(opt);
 
     const gOpt = document.createElement("option");
     gOpt.value = dev.name;
     gOpt.textContent = label;
+    gOpt.dataset.deviceName = dev.name;
+    gOpt.dataset.isDefault = String(dev.is_default);
     if (selected) gOpt.selected = true;
     gOutSel.appendChild(gOpt);
+  }
+
+  if (list.inputs.length === 0 && isBeginner() && !guidedFlow.isEarTrainingOnly()) {
+    guidedFlow.showMicRecovery(null);
   }
 }
 
@@ -1258,6 +1860,7 @@ async function startEngine(playWelcomeChord = true): Promise<boolean> {
   startBtn.disabled = true;
   qcBtn.disabled = true;
 
+  lastStartEngineError = null;
   startEnginePromise = (async () => {
     const inputDevice =
       $<HTMLSelectElement>("select-input").value || savedCalibration?.input_device_name || null;
@@ -1271,14 +1874,22 @@ async function startEngine(playWelcomeChord = true): Promise<boolean> {
     });
     if (!res.ok) {
       engineRunning = false;
+      lastStartEngineError = res.error;
       return false;
     }
 
     engineRunning = true;
     activeSampleRate = res.data;
     completedSteps.add(0);
+    guidedFlow.hideMicRecovery();
 
-    if (isBeginner() && guidedFlow.getProgress().steps["audio-check"] === "skipped") {
+    const gProg = guidedFlow.getProgress();
+    if (
+      isBeginner() &&
+      (gProg.steps["audio-check"] === "skipped" ||
+        (gProg.calibratedRttMs !== null && gProg.calibratedRttMs > SAFE_MONITOR_MAX_RTT_MS))
+    ) {
+      dryMonitorAllowed = false;
       await setMonitoringMode("Off");
     }
 
@@ -2186,6 +2797,9 @@ async function pollLoop(now = performance.now()): Promise<void> {
     if (beginnerAtStart) {
       const gStep = guidedFlow.getCurrentStep();
       if (gStep === "audio-check") {
+        if (tSnap.stream_error) {
+          guidedFlow.showMicRecovery(tSnap.stream_error);
+        }
         $("guided-audio-dbfs").textContent = `${tSnap.rms_dbfs.toFixed(1)} dBFS`;
         $("guided-audio-status").textContent = tSnap.is_voiced
           ? t("s1.heard", { note: tSnap.note_name })
@@ -2213,14 +2827,9 @@ async function pollLoop(now = performance.now()): Promise<void> {
                   dryAllowed: lr.dry_monitor_allowed,
                 });
               }
-              guidedFlow.recordAudioCheckResult(
-                lr.rtt_ms,
-                $<HTMLSelectElement>("guided-select-input").value || null
-              );
+              await guidedFlow.recordAudioCheckResult(lr.rtt_ms, getActiveInputDeviceLabel());
             } else {
-              const notice = $("guided-rtt-notice");
-              notice.className = "result-banner warn";
-              notice.textContent = t("guided.s1.rttRetry");
+              guidedFlow.setRttCheckState("retry");
             }
           }
         }
@@ -2242,6 +2851,7 @@ async function pollLoop(now = performance.now()): Promise<void> {
             oct: t("drone.iv.oct"),
           },
           renderMode: "beginner",
+          noteAxisLabel: t("guided.canvas.noteAxis"),
         });
       } else if (gStep === "exercise") {
         const lessonRes = await safeInvoke<LessonStateSnapshot>("get_lesson_state", undefined, {
@@ -2270,6 +2880,10 @@ async function pollLoop(now = performance.now()): Promise<void> {
           higherLabel: t("canvas.higher"),
           lowerLabel: t("canvas.lower"),
           renderMode: "beginner",
+          axisLabels: {
+            noteAxis: t("guided.canvas.noteAxis"),
+            targetLane: t("guided.canvas.targetLane"),
+          },
         });
 
         const ov = $("guided-exercise-overlay");
@@ -2700,6 +3314,7 @@ async function pollLoop(now = performance.now()): Promise<void> {
             oct: t("drone.iv.oct"),
           },
           renderMode: "beginner",
+          noteAxisLabel: t("guided.canvas.noteAxis"),
         });
       } else if (gStep === "exercise" && selectedExercise) {
         const root = activeChromaticStep().root_midi;
@@ -2714,6 +3329,10 @@ async function pollLoop(now = performance.now()): Promise<void> {
           higherLabel: t("canvas.higher"),
           lowerLabel: t("canvas.lower"),
           renderMode: "beginner",
+          axisLabels: {
+            noteAxis: t("guided.canvas.noteAxis"),
+            targetLane: t("guided.canvas.targetLane"),
+          },
         });
       }
     } else if (appMode === "setup" && currentStep === 7) {
@@ -2773,17 +3392,48 @@ function wireEvents(): void {
   $<HTMLSelectElement>("guided-select-output").addEventListener("change", (e) => {
     $<HTMLSelectElement>("select-output").value = (e.target as HTMLSelectElement).value;
   });
-  $("btn-guided-connect").addEventListener("click", () => void startEngine(true));
+  $("btn-guided-connect").addEventListener("click", async () => {
+    const ok = await startEngine(true);
+    if (!ok) {
+      guidedFlow.showMicRecovery(lastStartEngineError);
+    }
+  });
   $("btn-guided-rtt").addEventListener("click", async () => {
     if (!engineRunning) {
       const ok = await startEngine(false);
-      if (!ok) return;
+      if (!ok) {
+        guidedFlow.showMicRecovery(lastStartEngineError);
+        return;
+      }
     }
     lastLatencyKey = "";
-    const notice = $("guided-rtt-notice");
-    notice.className = "result-banner";
-    notice.textContent = t("guided.s1.checkingDelay");
+    guidedFlow.setRttCheckState("checking");
     await safeInvoke("start_latency_chirp_test");
+  });
+
+  $("btn-guided-retry-mic").addEventListener("click", async () => {
+    const btn = $<HTMLButtonElement>("btn-guided-retry-mic");
+    btn.disabled = true;
+    btn.textContent = t("guided.s1.retryingMic");
+    try {
+      await refreshDevices();
+      const ok = await startEngine(true);
+      if (!ok) {
+        guidedFlow.showMicRecovery(lastStartEngineError ?? lastDeviceListError);
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = t("guided.s1.retryMic");
+    }
+  });
+  $("btn-guided-ear-only").addEventListener("click", () => {
+    void guidedFlow.enterEarTrainingOnlyMode();
+  });
+  $("btn-guided-recheck-audio").addEventListener("click", () => {
+    void guidedFlow.goToStep("audio-check");
+  });
+  $("btn-guided-dismiss-device-banner").addEventListener("click", () => {
+    guidedFlow.dismissDeviceChangeBanner();
   });
 
   $("btn-guided-cap-low").addEventListener("click", async () => {
@@ -2817,8 +3467,21 @@ function wireEvents(): void {
   $("btn-guided-warmup-toggle").addEventListener("click", () => void guidedFlow.toggleWarmup());
   $("btn-guided-warmup-reset").addEventListener("click", () => guidedFlow.resetWarmup());
 
-  $("btn-guided-ex-start").addEventListener("click", () => void startActivePhrase(false));
+  $("btn-guided-ex-start").addEventListener("click", async () => {
+    if (guidedFlow.isEarTrainingOnly() && !engineRunning) {
+      if (selectedExercise) {
+        guidedFlow.playWebAudioExercisePreview(
+          selectedExercise,
+          activeChromaticStep().root_midi,
+          studioBpm
+        );
+      }
+      return;
+    }
+    await startActivePhrase(false);
+  });
   $("btn-guided-ex-stop").addEventListener("click", () => {
+    guidedFlow.stopWebAudioFallback();
     if (engineRunning) void safeInvoke("stop_exercise_step");
   });
 
@@ -2874,7 +3537,12 @@ function wireEvents(): void {
     const ro = new ResizeObserver(() => markStaticCanvasDirty());
     document.querySelectorAll(".canvas-shell").forEach((el) => ro.observe(el));
     ro.observe($("range-map-canvas"));
+    ro.observe($("guided-warmup-canvas"));
+    ro.observe($("guided-exercise-canvas"));
+    ro.observe($("guided-meter-canvas"));
   }
+
+  initGuidedTooltips();
 
   $("btn-guided-start").addEventListener("click", () => void startGuidedSession());
   $("btn-guided-next").addEventListener("click", () => void advanceGuidedExercise());
@@ -3435,6 +4103,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   await refreshDevices();
   await setLanguage(currentLang);
+  guidedFlow.checkAudioDeviceChangeOnStartup(lastKnownInputDevices);
 
   if (latestProfile || savedCalibration) {
     await setAppMode("studio");

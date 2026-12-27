@@ -1797,3 +1797,305 @@ input[type="range"] {
     padding-bottom: calc(20px + env(safe-area-inset-bottom));
   }
 }
+
+/* ================================================================ */
+/* PHASE 2: GUARDRAILS, TOOLTIPS & RESPONSIVE HARDENING             */
+/* ================================================================ */
+
+/* Non-blocking Device Changed Banner */
+[data-experience-mode="beginner"] .guided-device-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fef3c7;
+}
+
+[data-experience-mode="beginner"] .guided-device-banner-text {
+  flex: 1 1 260px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: break-word;
+}
+
+[data-experience-mode="beginner"] .guided-device-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* No Mic Permission Recovery Card */
+[data-experience-mode="beginner"] .guided-recovery-card {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: rgba(248, 113, 113, 0.1);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: var(--text);
+}
+
+[data-experience-mode="beginner"] .guided-recovery-head {
+  font-size: 14px;
+  color: #fecaca;
+  margin-bottom: 6px;
+}
+
+[data-experience-mode="beginner"] .guided-recovery-body {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+
+[data-experience-mode="beginner"] .guided-os-hint {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(12, 14, 18, 0.65);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.45;
+  color: #e2e8f0;
+}
+
+[data-experience-mode="beginner"] .guided-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* High RTT (> 12 ms) Safe Monitoring Guard Banner */
+[data-experience-mode="beginner"] .guided-safe-monitor-banner {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--amber-soft);
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  color: #fef3c7;
+}
+
+[data-experience-mode="beginner"] .guided-safe-monitor-title {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+
+[data-experience-mode="beginner"] .guided-safe-monitor-body {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #fde68a;
+  overflow-wrap: break-word;
+}
+
+/* Accessible (?) Toggletips */
+[data-experience-mode="beginner"] .guided-tip-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+}
+
+[data-experience-mode="beginner"] .guided-tip-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid #3b475c;
+  background: var(--surface-elev);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+[data-experience-mode="beginner"] .guided-tip-btn::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+
+[data-experience-mode="beginner"] .guided-tip-btn:hover,
+[data-experience-mode="beginner"] .guided-tip-btn:focus-visible {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+[data-experience-mode="beginner"] .guided-tip-popover {
+  max-width: min(290px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #171d27;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: break-word;
+  z-index: 60;
+}
+
+[data-experience-mode="beginner"] .guided-tip-popover:not(:popover-open):not(.is-open) {
+  display: none;
+}
+
+[data-experience-mode="beginner"] .guided-tip-popover:is(:popover-open, .is-open) {
+  display: block;
+}
+
+[data-experience-mode="beginner"] .guided-tip-title {
+  display: block;
+  font-size: 12px;
+  color: var(--accent);
+  margin-bottom: 3px;
+}
+
+[data-experience-mode="beginner"] .guided-tip-body {
+  margin: 0;
+  color: var(--text-dim);
+}
+
+@supports (position-area: block-start) {
+  [data-experience-mode="beginner"] .guided-tip-popover {
+    inset: auto;
+    margin: 0 0 8px 0;
+    position-area: block-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-start) {
+  [data-experience-mode="beginner"] .guided-tip-popover {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+  }
+}
+
+@media (pointer: coarse) {
+  [data-experience-mode="beginner"] .guided-tip-btn::after {
+    inset: -11px;
+  }
+}
+
+/* Responsive & Bilingual Overflow Hardening */
+[data-experience-mode="beginner"] .topbar {
+  flex-wrap: wrap;
+  row-gap: 8px;
+  column-gap: 10px;
+}
+
+[data-experience-mode="beginner"] .header-right {
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+[data-experience-mode="beginner"] #guided-stepper {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+[data-experience-mode="beginner"] .guided-shell,
+[data-experience-mode="beginner"] .guided-pane,
+[data-experience-mode="beginner"] .field-group,
+[data-experience-mode="beginner"] .field,
+[data-experience-mode="beginner"] select,
+[data-experience-mode="beginner"] .canvas-shell {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
+[data-experience-mode="beginner"] .guided-shell h2 {
+  text-wrap: balance;
+}
+
+[data-experience-mode="beginner"] .guided-shell .lead {
+  text-wrap: pretty;
+}
+
+[data-experience-mode="beginner"] .canvas-shell {
+  min-height: 0;
+}
+
+[data-experience-mode="beginner"] .guided-nav,
+[data-experience-mode="beginner"] .nav-right,
+[data-experience-mode="beginner"] .guided-range-bar,
+[data-experience-mode="beginner"] .guided-warmup-bar,
+[data-experience-mode="beginner"] .guided-ex-cue-row,
+[data-experience-mode="beginner"] .guided-summary-footer,
+[data-experience-mode="beginner"] .label-row,
+[data-experience-mode="beginner"] .inline-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-height: 700px) {
+  [data-experience-mode="beginner"] #screen-guided {
+    padding: 12px 16px;
+  }
+  [data-experience-mode="beginner"] .guided-shell {
+    padding: 16px 20px 14px;
+  }
+  [data-experience-mode="beginner"] .guided-canvas {
+    height: 205px;
+  }
+}
+
+@media (max-width: 640px) {
+  [data-experience-mode="beginner"] #guided-stepper {
+    order: 3;
+    width: 100%;
+  }
+  [data-experience-mode="beginner"] .guided-step-pill {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  [data-experience-mode="beginner"] .guided-device-banner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 480px) {
+  [data-experience-mode="beginner"] .guided-shell {
+    padding: 14px 12px;
+  }
+  [data-experience-mode="beginner"] .guided-canvas {
+    height: 200px;
+  }
+  [data-experience-mode="beginner"] .guided-nav {
+    gap: 10px;
+  }
+  [data-experience-mode="beginner"] .guided-nav .nav-right {
+    margin-left: auto;
+  }
+}
+
+@supports (padding: env(safe-area-inset-top)) {
+  [data-experience-mode="beginner"] #screen-guided {
+    padding-left: max(12px, env(safe-area-inset-left, 0px));
+    padding-right: max(12px, env(safe-area-inset-right, 0px));
+    padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+    scroll-padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+  }
+}

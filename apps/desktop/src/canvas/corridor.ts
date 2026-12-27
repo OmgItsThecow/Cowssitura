@@ -23,6 +23,10 @@ export interface CorridorDrawOptions {
   higherLabel: string;
   lowerLabel: string;
   renderMode?: CanvasRenderMode;
+  axisLabels?: {
+    noteAxis?: string;
+    targetLane?: string;
+  };
 }
 
 export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
@@ -37,6 +41,7 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
     higherLabel,
     lowerLabel,
     renderMode = "studio",
+    axisLabels,
   } = opts;
   if (!spec) return;
   const prep = prepareCanvas(canvas);
@@ -55,8 +60,8 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
   const minMidi = Math.floor(root + segLo - 2.5);
   const maxMidi = Math.ceil(root + segHi + 2.5);
 
-  const padL = 48;
-  const padR = 18;
+  const padL = w < 420 ? 40 : 48;
+  const padR = w < 420 ? 10 : 18;
   const padT = 20;
   const padB = 26;
   const plotW = w - padL - padR;
@@ -75,6 +80,20 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
   }
 
   if (isBeginner) {
+    if (axisLabels?.noteAxis) {
+      ctx.font = "9.5px sans-serif";
+      ctx.fillStyle = "#64748b";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(axisLabels.noteAxis, padL - 8, 10);
+    }
+    if (axisLabels?.targetLane) {
+      ctx.font = "9.5px sans-serif";
+      ctx.fillStyle = "#6ee7b7";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(axisLabels.targetLane, w - padR, 10);
+    }
     const targetNotes = new Set<number>();
     for (const seg of spec.segments) {
       targetNotes.add(Math.round(root + seg.start_semitone));
@@ -213,7 +232,7 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
     ctx.font = isActive ? "bold 11.5px sans-serif" : "11px sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    if (x1 - x0 > 24) {
+    if (x1 - x0 > 24 && ctx.measureText(seg.label).width + 8 < x1 - x0) {
       ctx.fillText(seg.label, (x0 + x1) * 0.5, (yForMidi(m0) + yForMidi(m1)) * 0.5);
     }
   }
@@ -300,7 +319,11 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
       } else {
         const tooLow = liveCenterMidi < minMidi;
         const label = tooLow ? higherLabel : lowerLabel;
-        const pillW = 128;
+        ctx.font = "bold 11px sans-serif";
+        const pillW = Math.min(
+          Math.max(40, plotW - 8),
+          Math.max(96, Math.ceil(ctx.measureText(label).width + 22))
+        );
         const pillH = 22;
         const clampedX = Math.max(padL + 6, Math.min(w - padR - pillW - 4, px - pillW / 2));
         const pillY = tooLow ? h - padB - pillH - 6 : padT + 4;
@@ -313,7 +336,6 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
         ctx.stroke();
 
         ctx.fillStyle = "#fef3c7";
-        ctx.font = "bold 11px sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(label, clampedX + pillW / 2, pillY + pillH / 2);
@@ -339,6 +361,7 @@ export interface DroneDrawOptions {
     oct: string;
   };
   renderMode?: CanvasRenderMode;
+  noteAxisLabel?: string;
 }
 
 export function drawDroneCanvas(opts: DroneDrawOptions): void {
@@ -349,6 +372,7 @@ export function drawDroneCanvas(opts: DroneDrawOptions): void {
     history,
     intervalLabels,
     renderMode = "studio",
+    noteAxisLabel,
   } = opts;
   const prep = prepareCanvas(canvas);
   if (!prep) return;
@@ -357,8 +381,8 @@ export function drawDroneCanvas(opts: DroneDrawOptions): void {
 
   const minMidi = rootMidi - 2;
   const maxMidi = rootMidi + 14;
-  const padL = 52;
-  const padR = 16;
+  const padL = w < 420 ? 44 : 52;
+  const padR = w < 420 ? 10 : 16;
   const padT = 18;
   const padB = 22;
   const plotW = w - padL - padR;
@@ -391,6 +415,14 @@ export function drawDroneCanvas(opts: DroneDrawOptions): void {
     }
   }
 
+  if (isBeginner && noteAxisLabel) {
+    ctx.font = "9.5px sans-serif";
+    ctx.fillStyle = "#64748b";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText(noteAxisLabel, padL - 8, 9);
+  }
+
   ctx.font = isBeginner ? "11.5px sans-serif" : "11px monospace";
   ctx.textBaseline = "middle";
   for (const [semi, label, strong] of degrees) {
@@ -411,9 +443,9 @@ export function drawDroneCanvas(opts: DroneDrawOptions): void {
     ctx.fillStyle = strong ? (isBeginner ? "#e2e8f0" : "#bae6fd") : "#64748b";
     ctx.textAlign = "right";
     ctx.fillText(midiToName(rootMidi + semi), padL - 8, y);
-    if (!isBeginner || semi === 0) {
+    if (!isBeginner || strong) {
       ctx.textAlign = "left";
-      ctx.fillText(label, padL + 8, y - 8);
+      ctx.fillText(label, padL + 8, Math.max(padT + 8, y - 8));
     }
   }
 

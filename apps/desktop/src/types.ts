@@ -49,6 +49,7 @@ export interface GuidedProgress {
   steps: Record<GuidedStepId, StepStatus>;
   calibratedRttMs: number | null;
   lastInputDeviceLabel: string | null;
+  lastDefaultInputDeviceLabel?: string | null;
   detectedRange: GuidedDetectedRange | null;
   completedSessionsCount: number;
   lastSessionDateIso: string | null;
