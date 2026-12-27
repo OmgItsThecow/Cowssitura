@@ -60,7 +60,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEMxRjVEN0FEQUY5QjE5NTQKUldSVUdadXZyZGYxd2NCSXJDSkxNMFJvVjZBWHdYang2bGFlSmUxbGFoem13emg4aHdRRFUzamcK",
       "endpoints": [
         "https://github.com/OmgItsThecow/Cowssitura/releases/latest/download/latest.json"
       ]
