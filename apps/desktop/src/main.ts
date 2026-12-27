@@ -180,7 +180,8 @@ let chromaticPlan: ChromaticStep[] = [];
 let planStepIdx = 0;
 let studioBpm = 88;
 let studioBreathBeats = 3;
-let studioGuideLevel = 0.75;
+let studioGuideLevel = 0.85;
+let userAdjustedGuideLevel = false;
 let blindMode = false;
 let autoMirror = true;
 let lastLessonStage: LessonStage = "Idle";
@@ -198,7 +199,7 @@ const spectrogramHistory: number[][] = [];
 let droneEnabled = false;
 let droneRootMidi = 48; // C3
 let droneVoicing: DroneVoicing = "WarmFifth";
-let droneGain = 0.45;
+let droneGain = 0.80;
 const dronePitchHistory: (number | null)[] = [];
 let exercisePacks: ExercisePack[] = [];
 
@@ -834,6 +835,16 @@ class GuidedFlowController {
     return this.earTrainingOnly;
   }
 
+  isAudioCheckReady(): boolean {
+    return (
+      engineRunning &&
+      this.rttCheckState === "locked" &&
+      this.progress.calibratedRttMs !== null &&
+      this.progress.steps["audio-check"] !== "stale" &&
+      !this.deviceChangeInfo?.changed
+    );
+  }
+
   private ensureWebAudioContext(): AudioContext | null {
     const AudioCtx =
       window.AudioContext ||
@@ -862,8 +873,9 @@ class GuidedFlowController {
 
     const now = ctx.currentTime;
     const master = ctx.createGain();
+    const targetGain = Math.max(0.0001, 0.25 * droneGain);
     master.gain.setValueAtTime(0.0001, now);
-    master.gain.exponentialRampToValueAtTime(0.1, now + 0.18);
+    master.gain.exponentialRampToValueAtTime(targetGain, now + 0.18);
     master.connect(ctx.destination);
 
     const oscRoot = ctx.createOscillator();
@@ -906,7 +918,7 @@ class GuidedFlowController {
     const beatSec = 60 / Math.max(40, bpm);
     const now = ctx.currentTime + 0.05;
     const master = ctx.createGain();
-    master.gain.value = 0.12;
+    master.gain.value = Math.max(0.0001, 0.28 * studioGuideLevel);
     master.connect(ctx.destination);
 
     const oscs: OscillatorNode[] = [];
@@ -985,6 +997,7 @@ class GuidedFlowController {
     if (!check.changed) return;
 
     this.progress.steps["audio-check"] = "stale";
+    this.rttCheckState = "idle";
     saveGuidedProgress(this.progress);
     this.deviceChangeInfo = check;
 
@@ -1174,7 +1187,11 @@ class GuidedFlowController {
         step === "range-check")
     ) {
       contBtn.textContent = t("guided.nav.returnToPractice");
-      contBtn.disabled = false;
+      contBtn.disabled = step === "audio-check" ? !this.isAudioCheckReady() : false;
+      contBtn.title =
+        step === "audio-check" && !this.isAudioCheckReady()
+          ? t("guided.s1.continueLockedHint")
+          : "";
     } else if (step === "summary") {
       contBtn.textContent = this.savingSession
         ? t("guided.s5.saving")
@@ -1182,9 +1199,16 @@ class GuidedFlowController {
           ? t("guided.nav.done")
           : t("guided.nav.saveFinish");
       contBtn.disabled = this.savingSession;
+      contBtn.title = "";
+    } else if (step === "audio-check") {
+      const ready = this.isAudioCheckReady();
+      contBtn.textContent = t(ctaKeys[step]);
+      contBtn.disabled = !ready;
+      contBtn.title = ready ? "" : t("guided.s1.continueLockedHint");
     } else {
       contBtn.textContent = t(ctaKeys[step]);
       contBtn.disabled = false;
+      contBtn.title = "";
     }
 
     // Re-entering setup bar
@@ -1287,9 +1311,57 @@ class GuidedFlowController {
         : t("guided.s1.idle");
     }
 
-    $("btn-guided-connect").textContent = engineRunning
-      ? t("guided.s1.reconnect")
-      : t("guided.s1.connect");
+    // Step 1 sequential checklist
+    const micItem = $("guided-check-mic");
+    const micBadge = $("guided-check-mic-badge");
+    const micStateEl = $("guided-check-mic-state");
+    const delayItem = $("guided-check-delay");
+    const delayBadge = $("guided-check-delay-badge");
+    const delayStateEl = $("guided-check-delay-state");
+
+    const micDone = engineRunning;
+    micItem.className = `guided-check-item ${micDone ? "is-done" : "is-active"}`;
+    micBadge.textContent = micDone ? "✓" : "1";
+    micStateEl.textContent = micDone ? t("guided.s1.statusConnected") : t("guided.s1.statusPending");
+
+    const delayDone =
+      micDone &&
+      this.rttCheckState === "locked" &&
+      rttMs !== null &&
+      this.progress.steps["audio-check"] !== "stale" &&
+      !this.deviceChangeInfo?.changed;
+    const delayChecking = micDone && this.rttCheckState === "checking";
+    const delayRetry = micDone && this.rttCheckState === "retry";
+
+    delayItem.className = `guided-check-item ${
+      delayDone
+        ? "is-done"
+        : delayChecking
+          ? "is-checking"
+          : delayRetry
+            ? "is-warn"
+            : micDone
+              ? "is-active"
+              : ""
+    }`.trim();
+    delayBadge.textContent = delayDone ? "✓" : "2";
+    if (delayDone && rttMs !== null) {
+      delayStateEl.textContent = t("guided.s1.statusDelayDone", { ms: rttMs.toFixed(1) });
+    } else if (delayChecking) {
+      delayStateEl.textContent = t("guided.s1.statusChecking");
+    } else if (delayRetry) {
+      delayStateEl.textContent = t("guided.s1.statusRetry");
+    } else {
+      delayStateEl.textContent = t("guided.s1.statusWaiting");
+    }
+
+    const connectBtn = $<HTMLButtonElement>("btn-guided-connect");
+    const rttBtn = $<HTMLButtonElement>("btn-guided-rtt");
+    connectBtn.textContent = engineRunning
+      ? t("guided.s1.rerunSoundCheck")
+      : t("guided.s1.runSoundCheck");
+    connectBtn.disabled = this.rttCheckState === "checking";
+    rttBtn.disabled = this.rttCheckState === "checking";
 
     // Step 2 ear-only hint, range summary & localized idle statuses
     $("guided-ear-only-banner").classList.toggle("hidden", !this.earTrainingOnly || engineRunning);
@@ -1403,6 +1475,9 @@ class GuidedFlowController {
       totalCount === 1
         ? t("guided.s5.totalOne")
         : t("guided.s5.totalMany", { n: totalCount });
+
+    syncDroneVolumeControls();
+    syncGuideVolumeControls();
   }
 
   getWarmupRootMidi(): number {
@@ -1597,6 +1672,10 @@ class GuidedFlowController {
     const step = this.progress.currentStep;
     const idx = GUIDED_STEP_ORDER.indexOf(step);
     if (step === "audio-check") {
+      if (!this.isAudioCheckReady()) {
+        this.refreshUI();
+        return;
+      }
       const activeIn = getActiveInputDeviceLabel();
       if (activeIn) this.progress.lastInputDeviceLabel = activeIn;
       const defaultIn = getDefaultInputDeviceLabel();
@@ -1644,6 +1723,9 @@ class GuidedFlowController {
   async skipCurrentStep(): Promise<void> {
     const step = this.progress.currentStep;
     if (step === "audio-check") {
+      if (this.rttCheckState === "checking") {
+        this.rttCheckState = "idle";
+      }
       currentMonitorMode = "Off";
       dryMonitorAllowed = false;
       updateMonitorButtons();
@@ -2394,12 +2476,13 @@ async function selectExercise(ex: ExerciseSpec): Promise<void> {
   studioBpm = Math.round(ex.default_bpm);
   studioBreathBeats = ex.default_breath_beats;
   blindMode = isBeginner() ? false : ex.blind_mode_default;
-  studioGuideLevel = ex.guide_melody_default ? 0.75 : 0.0;
+  if (!userAdjustedGuideLevel) {
+    studioGuideLevel = isBeginner() || ex.guide_melody_default ? 0.85 : 0.0;
+  }
 
   $<HTMLInputElement>("studio-bpm").value = String(studioBpm);
   $("studio-bpm-val").textContent = `${studioBpm} BPM`;
-  $<HTMLInputElement>("studio-guide-fader").value = String(Math.round(studioGuideLevel * 100));
-  $("studio-guide-val").textContent = `${Math.round(studioGuideLevel * 100)}%`;
+  syncGuideVolumeControls();
   $<HTMLInputElement>("toggle-blind").checked = blindMode;
 
   document.querySelectorAll("#breath-seg .mini-seg-btn").forEach((b) => {
@@ -2577,6 +2660,22 @@ async function setInspectorOpen(open: boolean): Promise<void> {
 // =========================================================================
 // DRONE / TANPURA
 // =========================================================================
+function syncGuideVolumeControls(): void {
+  const pct = Math.round(studioGuideLevel * 100);
+  $<HTMLInputElement>("studio-guide-fader").value = String(pct);
+  $("studio-guide-val").textContent = `${pct}%`;
+  $<HTMLInputElement>("guided-ex-volume").value = String(pct);
+  $("guided-ex-volume-val").textContent = `${pct}%`;
+}
+
+function syncDroneVolumeControls(): void {
+  const pct = Math.round(droneGain * 100);
+  $<HTMLInputElement>("drone-gain").value = String(pct);
+  $("drone-gain-val").textContent = `${pct}%`;
+  $<HTMLInputElement>("guided-warmup-volume").value = String(pct);
+  $("guided-warmup-volume-val").textContent = `${pct}%`;
+}
+
 function syncDroneUI(): void {
   $("drone-pill").textContent = droneEnabled ? midiToName(droneRootMidi) : t("drone.off");
   $("drone-pill").style.color = droneEnabled ? "var(--emerald)" : "";
@@ -3634,10 +3733,24 @@ function wireEvents(): void {
     $<HTMLSelectElement>("select-output").value = (e.target as HTMLSelectElement).value;
   });
   $("btn-guided-connect").addEventListener("click", async () => {
-    const ok = await startEngine(true);
+    lastLatencyKey = "";
+    guidedFlow.setRttCheckState("idle");
+    const ok = await startEngine(false);
     if (!ok) {
       guidedFlow.showMicRecovery(lastStartEngineError);
+      return;
     }
+    guidedFlow.setRttCheckState("checking");
+    window.setTimeout(() => {
+      if (!engineRunning || !isBeginner() || guidedFlow.getCurrentStep() !== "audio-check") {
+        return;
+      }
+      void safeInvoke("start_latency_chirp_test").then((res) => {
+        if (!res.ok) {
+          guidedFlow.setRttCheckState("retry");
+        }
+      });
+    }, 250);
   });
   $("btn-guided-rtt").addEventListener("click", async () => {
     if (!engineRunning) {
@@ -3944,11 +4057,14 @@ function wireEvents(): void {
     $("studio-bpm-val").textContent = `${studioBpm} BPM`;
   });
 
-  $<HTMLInputElement>("studio-guide-fader").addEventListener("input", (e) => {
+  const onGuideVolumeInput = (e: Event) => {
     const pct = parseInt((e.target as HTMLInputElement).value, 10);
     studioGuideLevel = pct / 100.0;
-    $("studio-guide-val").textContent = `${pct}%`;
-  });
+    userAdjustedGuideLevel = true;
+    syncGuideVolumeControls();
+  };
+  $<HTMLInputElement>("studio-guide-fader").addEventListener("input", onGuideVolumeInput);
+  $<HTMLInputElement>("guided-ex-volume").addEventListener("input", onGuideVolumeInput);
 
   document.querySelectorAll("#breath-seg .mini-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -4032,17 +4148,21 @@ function wireEvents(): void {
     }
     if (droneEnabled) void applyDroneConfig(true);
   };
-  const droneGainSlider = $<HTMLInputElement>("drone-gain");
-  droneGainSlider.addEventListener("input", () => {
-    const pct = parseInt(droneGainSlider.value, 10);
+  const onDroneVolumeInput = (e: Event) => {
+    const pct = parseInt((e.target as HTMLInputElement).value, 10);
     droneGain = pct / 100.0;
-    $("drone-gain-val").textContent = `${pct}%`;
+    syncDroneVolumeControls();
     if (droneEnabled) {
       if (droneGainTimer !== null) clearTimeout(droneGainTimer);
       droneGainTimer = window.setTimeout(applyDroneGain, 150);
     }
-  });
+  };
+  const droneGainSlider = $<HTMLInputElement>("drone-gain");
+  const guidedWarmupVolSlider = $<HTMLInputElement>("guided-warmup-volume");
+  droneGainSlider.addEventListener("input", onDroneVolumeInput);
   droneGainSlider.addEventListener("change", applyDroneGain);
+  guidedWarmupVolSlider.addEventListener("input", onDroneVolumeInput);
+  guidedWarmupVolSlider.addEventListener("change", applyDroneGain);
 
   $<HTMLInputElement>("input-pack-file").addEventListener("change", async (e) => {
     const input = e.target as HTMLInputElement;

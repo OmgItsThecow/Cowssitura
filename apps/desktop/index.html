@@ -110,9 +110,22 @@
               </div>
             </div>
 
+            <ol id="guided-s1-checklist" class="guided-s1-checklist" aria-label="Audio check steps" data-i18n-aria-label="guided.s1.checklistAria">
+              <li id="guided-check-mic" class="guided-check-item">
+                <span id="guided-check-mic-badge" class="guided-check-badge" aria-hidden="true">1</span>
+                <span class="guided-check-label" data-i18n="guided.s1.checkMicLabel">Mic &amp; Audio Engine</span>
+                <span id="guided-check-mic-state" class="guided-check-state mono" data-i18n="guided.s1.statusPending">Pending</span>
+              </li>
+              <li id="guided-check-delay" class="guided-check-item">
+                <span id="guided-check-delay-badge" class="guided-check-badge" aria-hidden="true">2</span>
+                <span class="guided-check-label" data-i18n="guided.s1.checkDelayLabel">Echo / Delay Check</span>
+                <span id="guided-check-delay-state" class="guided-check-state mono" data-i18n="guided.s1.statusWaiting">Waiting</span>
+              </li>
+            </ol>
+
             <div class="action-center">
-              <button id="btn-guided-connect" class="btn btn-primary btn-lg" type="button" data-i18n="guided.s1.connect">
-                Connect Audio
+              <button id="btn-guided-connect" class="btn btn-primary btn-lg" type="button" data-i18n="guided.s1.runSoundCheck">
+                Run Sound Check
               </button>
               <div class="guided-tip-inline">
                 <button id="btn-guided-rtt" class="btn btn-secondary" type="button" data-i18n="guided.s1.checkDelay">
@@ -316,6 +329,12 @@
               <canvas id="guided-warmup-canvas" class="guided-canvas" width="720" height="250"></canvas>
             </div>
 
+            <div class="guided-volume-row">
+              <label for="guided-warmup-volume" class="guided-volume-label" data-i18n="guided.volume.piano">Piano Volume</label>
+              <input id="guided-warmup-volume" class="guided-volume-slider" type="range" min="10" max="100" step="5" value="80" />
+              <span id="guided-warmup-volume-val" class="mono small-val guided-volume-val">80%</span>
+            </div>
+
             <div class="action-center">
               <button id="btn-guided-warmup-toggle" class="btn btn-primary btn-lg" type="button" aria-pressed="false" data-i18n="guided.s3.start">
                 Start Warm-Up
@@ -373,6 +392,12 @@
                 <div id="guided-overlay-title" class="overlay-title"></div>
                 <div id="guided-overlay-sub" class="overlay-sub mono"></div>
               </div>
+            </div>
+
+            <div class="guided-volume-row">
+              <label for="guided-ex-volume" class="guided-volume-label" data-i18n="guided.volume.piano">Piano Volume</label>
+              <input id="guided-ex-volume" class="guided-volume-slider" type="range" min="0" max="100" step="5" value="85" />
+              <span id="guided-ex-volume-val" class="mono small-val guided-volume-val">85%</span>
             </div>
 
             <div class="action-center">
@@ -809,9 +834,9 @@
               <div class="field">
                 <div class="label-row">
                   <label for="studio-guide-fader" data-i18n="ctrl.guideVol">Piano Guide Volume</label>
-                  <span id="studio-guide-val" class="mono small-val">75%</span>
+                  <span id="studio-guide-val" class="mono small-val">85%</span>
                 </div>
-                <input id="studio-guide-fader" type="range" min="0" max="100" step="5" value="75" />
+                <input id="studio-guide-fader" type="range" min="0" max="100" step="5" value="85" />
               </div>
 
               <div class="field">
@@ -851,9 +876,9 @@
               <div class="field" style="margin-bottom: 0;">
                 <div class="label-row">
                   <label for="drone-gain" data-i18n="drone.vol">Drone Level</label>
-                  <span id="drone-gain-val" class="mono small-val">45%</span>
+                  <span id="drone-gain-val" class="mono small-val">80%</span>
                 </div>
-                <input id="drone-gain" type="range" min="10" max="100" step="5" value="45" />
+                <input id="drone-gain" type="range" min="10" max="100" step="5" value="80" />
               </div>
             </div>
           </details>

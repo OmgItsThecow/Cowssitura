@@ -2181,3 +2181,133 @@ input[type="range"] {
     align-items: flex-start;
   }
 }
+
+/* ================================================================ */
+/* GUIDED MODE: STEP 1 SEQUENTIAL CHECKLIST & PIANO VOLUME SLIDER   */
+/* ================================================================ */
+[data-experience-mode="beginner"] .guided-s1-checklist {
+  list-style: none;
+  margin: 14px 0 6px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+[data-experience-mode="beginner"] .guided-check-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-elev);
+  border: 1px solid var(--border);
+  min-width: 0;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+[data-experience-mode="beginner"] .guided-check-item.is-active,
+[data-experience-mode="beginner"] .guided-check-item.is-checking {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: var(--accent-soft);
+}
+
+[data-experience-mode="beginner"] .guided-check-item.is-done {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: var(--emerald-soft);
+}
+
+[data-experience-mode="beginner"] .guided-check-item.is-warn {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: var(--amber-soft);
+}
+
+[data-experience-mode="beginner"] .guided-check-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-dim);
+}
+
+[data-experience-mode="beginner"] .guided-check-item.is-active .guided-check-badge,
+[data-experience-mode="beginner"] .guided-check-item.is-checking .guided-check-badge {
+  background: var(--accent);
+  color: #0b1118;
+}
+
+[data-experience-mode="beginner"] .guided-check-item.is-done .guided-check-badge {
+  background: var(--emerald);
+  color: #07130e;
+}
+
+[data-experience-mode="beginner"] .guided-check-item.is-warn .guided-check-badge {
+  background: var(--amber);
+  color: #161105;
+}
+
+[data-experience-mode="beginner"] .guided-check-label {
+  flex: 1 1 auto;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: break-word;
+}
+
+[data-experience-mode="beginner"] .guided-check-state {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+[data-experience-mode="beginner"] .guided-check-item.is-done .guided-check-state {
+  color: var(--emerald);
+}
+
+[data-experience-mode="beginner"] .guided-check-item.is-warn .guided-check-state {
+  color: #fde68a;
+}
+
+[data-experience-mode="beginner"] .guided-volume-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  margin: 12px auto 0;
+  padding: 8px 14px;
+  max-width: 360px;
+  border-radius: 10px;
+  background: var(--surface-elev);
+  border: 1px solid var(--border);
+}
+
+[data-experience-mode="beginner"] .guided-volume-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+[data-experience-mode="beginner"] .guided-volume-slider {
+  flex: 1 1 140px;
+  min-width: 110px;
+  accent-color: var(--accent);
+}
+
+[data-experience-mode="beginner"] .guided-volume-val {
+  min-width: 38px;
+  text-align: right;
+}
+
+@media (max-width: 640px) {
+  [data-experience-mode="beginner"] .guided-s1-checklist {
+    grid-template-columns: 1fr;
+  }
+}

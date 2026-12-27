@@ -574,6 +574,21 @@ const EN_STRINGS = {
     "guided.s5.weeklyMany": "{n} sessions this week",
     "guided.s5.totalOne": "1 session total",
     "guided.s5.totalMany": "{n} sessions total",
+
+    // Guided Beginner Flow (UX Polish)
+    "guided.s1.checklistAria": "Audio check steps",
+    "guided.s1.checkMicLabel": "Mic & Audio Engine",
+    "guided.s1.checkDelayLabel": "Echo / Delay Check",
+    "guided.s1.statusPending": "Pending",
+    "guided.s1.statusWaiting": "Waiting",
+    "guided.s1.statusConnected": "Connected",
+    "guided.s1.statusChecking": "Checking...",
+    "guided.s1.statusRetry": "Retry needed",
+    "guided.s1.statusDelayDone": "Done · {ms} ms",
+    "guided.s1.runSoundCheck": "Run Sound Check",
+    "guided.s1.rerunSoundCheck": "Re-run Sound Check",
+    "guided.s1.continueLockedHint": "Complete both sound check steps or click Skip to continue.",
+    "guided.volume.piano": "Piano Volume",
 } as const;
 
 const ES_STRINGS: Record<keyof typeof EN_STRINGS, string> = {
@@ -1016,6 +1031,21 @@ const ES_STRINGS: Record<keyof typeof EN_STRINGS, string> = {
     "guided.s5.weeklyMany": "{n} sesiones esta semana",
     "guided.s5.totalOne": "1 sesión en total",
     "guided.s5.totalMany": "{n} sesiones en total",
+
+    // Guided Beginner Flow (UX Polish)
+    "guided.s1.checklistAria": "Pasos de prueba de audio",
+    "guided.s1.checkMicLabel": "Micrófono y motor de audio",
+    "guided.s1.checkDelayLabel": "Prueba de eco / retraso",
+    "guided.s1.statusPending": "Pendiente",
+    "guided.s1.statusWaiting": "En espera",
+    "guided.s1.statusConnected": "Conectado",
+    "guided.s1.statusChecking": "Midiendo...",
+    "guided.s1.statusRetry": "Reintentar",
+    "guided.s1.statusDelayDone": "Listo · {ms} ms",
+    "guided.s1.runSoundCheck": "Iniciar Prueba de Sonido",
+    "guided.s1.rerunSoundCheck": "Repetir Prueba de Sonido",
+    "guided.s1.continueLockedHint": "Completa ambos pasos de audio o haz clic en Omitir para continuar.",
+    "guided.volume.piano": "Volumen del piano",
 };
 
 export const STRINGS: Record<Lang, Record<string, string>> = {
