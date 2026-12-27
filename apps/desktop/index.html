@@ -22,6 +22,7 @@
         </div>
 
         <div id="step-stepper" class="stepper" aria-label="Setup Progress"></div>
+        <nav id="guided-stepper" class="guided-stepper" aria-label="Guided Progress"></nav>
 
         <div class="header-right">
           <div class="exp-switch" role="group" aria-label="Language">
@@ -67,6 +68,245 @@
       </div>
 
       <main class="app-main">
+      <!-- ================================================================ -->
+      <!-- VIEW 0: GUIDED BEGINNER FLOW (5-STEP PROGRESSIVE SHELL)          -->
+      <!-- ================================================================ -->
+      <div id="screen-guided" class="guided-stage">
+        <div class="guided-shell">
+          <!-- STEP 1: Audio Check -->
+          <section class="guided-pane" data-guided-pane="audio-check">
+            <span class="kicker" data-i18n="guided.s1.kicker">STEP 1 OF 5 · AUDIO CHECK</span>
+            <h2 data-i18n="guided.s1.title">Check your mic and headphones</h2>
+            <p class="lead" data-i18n="guided.s1.prompt">
+              Check your mic and headphones so your voice sounds clean with no echo.
+            </p>
+
+            <div class="field-group">
+              <div class="field">
+                <div class="label-row">
+                  <label for="guided-select-input" data-i18n="guided.s1.mic">Microphone</label>
+                  <button id="btn-guided-refresh-devices" class="link-btn" type="button" data-i18n="guided.s1.refresh">Refresh</button>
+                </div>
+                <select id="guided-select-input"></select>
+              </div>
+              <div class="field">
+                <label for="guided-select-output" data-i18n="guided.s1.out">Headphones</label>
+                <select id="guided-select-output"></select>
+              </div>
+            </div>
+
+            <div class="action-center">
+              <button id="btn-guided-connect" class="btn btn-primary btn-lg" type="button" data-i18n="guided.s1.connect">
+                Connect Audio
+              </button>
+              <button id="btn-guided-rtt" class="btn btn-secondary" type="button" data-i18n="guided.s1.checkDelay">
+                Check Delay
+              </button>
+            </div>
+
+            <div id="guided-meter-box" class="meter-box">
+              <div class="label-row">
+                <span id="guided-audio-status" class="small-label" data-i18n="guided.s1.idle">Connect audio to test your mic</span>
+                <span id="guided-audio-dbfs" class="mono small-val">-120.0 dBFS</span>
+              </div>
+              <canvas id="guided-meter-canvas" class="meter-canvas" width="560" height="32"></canvas>
+              <div class="inline-actions">
+                <span id="guided-monitor-badge" class="guided-monitor-badge muted" role="status" data-i18n="guided.s1.monSafe">
+                  Safe Comfort Reverb
+                </span>
+              </div>
+            </div>
+
+            <div id="guided-rtt-notice" class="result-banner hidden" aria-live="polite"></div>
+          </section>
+
+          <!-- STEP 2: Voice Range -->
+          <section class="guided-pane" data-guided-pane="range-check">
+            <span class="kicker" data-i18n="guided.s2.kicker">STEP 2 OF 5 · VOICE RANGE</span>
+            <h2 data-i18n="guided.s2.title">Find your comfortable range</h2>
+            <p class="lead" data-i18n="guided.s2.prompt">
+              Sing a comfortable low note, then a high note—no straining needed.
+            </p>
+
+            <div class="guided-range-grid">
+              <div class="pitch-focus">
+                <div class="small-label" data-i18n="guided.s2.lowLabel">Easy Low Note</div>
+                <div id="guided-low-note" class="big-note">--</div>
+                <div class="progress-track">
+                  <div id="guided-low-prog" class="progress-fill" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width: 0%"></div>
+                </div>
+                <div id="guided-low-status" class="mono small-val" data-i18n="guided.s2.waiting">Tap to sing</div>
+                <div class="action-center">
+                  <button id="btn-guided-cap-low" class="btn btn-primary" type="button" aria-pressed="false" data-i18n="guided.s2.capLow">
+                    Capture Low
+                  </button>
+                </div>
+              </div>
+
+              <div class="pitch-focus">
+                <div class="small-label" data-i18n="guided.s2.highLabel">Easy High Note</div>
+                <div id="guided-high-note" class="big-note">--</div>
+                <div id="guided-high-yell" class="yell-pill hidden" role="alert" data-i18n="s7.yell">
+                  Easy on the volume — try keeping effort light as you go higher
+                </div>
+                <div class="progress-track">
+                  <div id="guided-high-prog" class="progress-fill" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width: 0%"></div>
+                </div>
+                <div id="guided-high-status" class="mono small-val" data-i18n="guided.s2.waiting">Tap to sing</div>
+                <div class="action-center">
+                  <button id="btn-guided-cap-high" class="btn btn-primary" type="button" aria-pressed="false" data-i18n="guided.s2.capHigh">
+                    Capture High
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="guided-range-bar">
+              <span id="guided-range-summary" class="mono small-val" data-i18n="guided.s2.notSet">Range not set yet</span>
+              <button id="btn-guided-toggle-presets" class="link-btn" type="button" data-i18n="guided.s2.presetToggle">
+                Choose a preset range instead
+              </button>
+            </div>
+
+            <div id="guided-range-presets" class="guided-preset-box hidden">
+              <p class="hint" style="margin-top: 0; margin-bottom: 10px;" data-i18n="guided.s2.presetPrompt">
+                Pick a starting range so exercises transpose safely:
+              </p>
+              <div class="guided-preset-grid">
+                <button id="btn-preset-low" class="btn btn-secondary" type="button" data-range-preset="low" data-i18n="guided.s2.presetLow">
+                  Low · A2–E4
+                </button>
+                <button id="btn-preset-medium" class="btn btn-secondary" type="button" data-range-preset="medium" data-i18n="guided.s2.presetMed">
+                  Medium · D3–A4
+                </button>
+                <button id="btn-preset-high" class="btn btn-secondary" type="button" data-range-preset="high" data-i18n="guided.s2.presetHigh">
+                  High · G3–D5
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- STEP 3: 45s Warm-Up -->
+          <section class="guided-pane" data-guided-pane="warmup">
+            <span class="kicker" data-i18n="guided.s3.kicker">STEP 3 OF 5 · WARM-UP</span>
+            <h2 data-i18n="guided.s3.title">45-second gentle warm-up</h2>
+            <p class="lead" data-i18n="guided.s3.prompt">
+              Follow the steady tone and hum gently to wake up your voice.
+            </p>
+
+            <div class="guided-warmup-bar">
+              <span id="guided-warmup-root" class="pill pill-live mono">Tone: C3</span>
+              <span id="guided-warmup-timer" class="guided-timer mono">0:45</span>
+            </div>
+
+            <div class="canvas-shell">
+              <canvas id="guided-warmup-canvas" class="guided-canvas" width="720" height="250"></canvas>
+            </div>
+
+            <div class="action-center">
+              <button id="btn-guided-warmup-toggle" class="btn btn-primary btn-lg" type="button" aria-pressed="false" data-i18n="guided.s3.start">
+                Start Warm-Up
+              </button>
+              <button id="btn-guided-warmup-reset" class="btn btn-ghost" type="button" data-i18n="guided.s3.reset">
+                Reset 45s
+              </button>
+              <span id="guided-warmup-status" class="mono small-val"></span>
+            </div>
+          </section>
+
+          <!-- STEP 4: Guided Exercise -->
+          <section class="guided-pane" data-guided-pane="exercise">
+            <span class="kicker" data-i18n="guided.s4.kicker">STEP 4 OF 5 · GUIDED PRACTICE</span>
+            <h2 id="guided-ex-title" data-i18n="guided.s4.title">Guided vocal drill</h2>
+            <p id="guided-ex-prompt" class="lead" data-i18n="guided.s4.prompt">
+              Match the glowing path one note at a time—aim steady, not perfect.
+            </p>
+
+            <div class="guided-ex-cue-row">
+              <div class="guided-ex-meta">
+                <span id="guided-ex-key" class="pill pill-live mono">C4</span>
+                <span id="guided-ex-phonetic" class="cue-phonetic">"Mum"</span>
+              </div>
+              <div class="guided-loop-chips">
+                <span id="guided-loop-1" class="loop-step"><span class="loop-num">1</span> <span data-i18n="loop.b.1">Listen</span></span>
+                <span id="guided-loop-2" class="loop-step"><span class="loop-num">2</span> <span data-i18n="loop.b.2">Breathe</span></span>
+                <span id="guided-loop-3" class="loop-step"><span class="loop-num">3</span> <span data-i18n="loop.b.3">Sing</span></span>
+                <span id="guided-loop-4" class="loop-step"><span class="loop-num">4</span> <span data-i18n="loop.b.4">Hear Yourself</span></span>
+              </div>
+            </div>
+
+            <div class="canvas-shell">
+              <canvas id="guided-exercise-canvas" class="guided-canvas" width="720" height="270"></canvas>
+              <div id="guided-exercise-overlay" class="canvas-overlay hidden">
+                <div id="guided-overlay-title" class="overlay-title"></div>
+                <div id="guided-overlay-sub" class="overlay-sub mono"></div>
+              </div>
+            </div>
+
+            <div class="action-center">
+              <button id="btn-guided-ex-start" class="btn btn-primary btn-lg" type="button" data-i18n="guided.s4.start">
+                Start Exercise
+              </button>
+              <button id="btn-guided-ex-stop" class="btn btn-ghost" type="button" data-i18n="guided.s4.stop">
+                Stop
+              </button>
+              <span id="guided-ex-status" class="mono small-val" aria-live="polite" data-i18n="guided.s4.idle">
+                Listen, breathe, and sing along
+              </span>
+            </div>
+          </section>
+
+          <!-- STEP 5: Replay & Summary -->
+          <section class="guided-pane" data-guided-pane="summary">
+            <span class="kicker" data-i18n="guided.s5.kicker">STEP 5 OF 5 · SUMMARY</span>
+            <h2 data-i18n="guided.s5.title">Session summary</h2>
+            <p class="lead" data-i18n="guided.s5.prompt">
+              Nice work. Listen back once to hear your tone, then log today's session.
+            </p>
+
+            <div class="guided-summary-grid">
+              <div class="stat-box">
+                <span class="small-label" data-i18n="guided.s5.metricTarget">PITCH TARGET</span>
+                <span id="guided-sum-target-val" class="mono stat-val">--</span>
+              </div>
+              <div class="stat-box">
+                <span class="small-label" data-i18n="guided.s5.metricFlow">STEADINESS</span>
+                <span id="guided-sum-flow-val" class="mono stat-val">--</span>
+              </div>
+            </div>
+
+            <div class="action-center" style="margin-top: 16px;">
+              <button id="btn-guided-replay" class="btn btn-secondary btn-lg" type="button" data-i18n="guided.s5.replay">
+                Hear Yourself
+              </button>
+              <button id="btn-guided-save-journal" class="btn btn-primary btn-lg" type="button" data-i18n="guided.s5.save">
+                Save to Journal
+              </button>
+            </div>
+
+            <div id="guided-save-status" class="result-banner hidden" aria-live="polite"></div>
+
+            <div class="guided-summary-footer">
+              <button id="btn-guided-again" class="btn btn-ghost" type="button" data-i18n="guided.s5.again">
+                Warm Up Again
+              </button>
+              <span id="guided-sessions-pill" class="mono small-val">0 sessions completed</span>
+              <button id="btn-guided-open-studio" class="btn btn-ghost" type="button" data-i18n="guided.s5.openStudio">
+                Open in Studio
+              </button>
+            </div>
+          </section>
+
+          <div class="guided-nav">
+            <button id="btn-guided-back" class="btn btn-ghost" type="button" data-i18n="guided.nav.back">← Back</button>
+            <div class="nav-right">
+              <button id="btn-guided-skip" class="btn btn-ghost" type="button" data-i18n="guided.nav.skip">Skip</button>
+              <button id="btn-guided-continue" class="btn btn-primary" type="button" data-i18n="guided.nav.continue">Continue →</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- ================================================================ -->
       <!-- VIEW 1: FOCUSED 8-STEP STUDIO SETUP WIZARD                       -->
       <!-- ================================================================ -->

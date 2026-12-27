@@ -1539,3 +1539,261 @@ input[type="range"] {
     padding-right: calc(16px + env(safe-area-inset-right));
   }
 }
+
+/* ================================================================ */
+/* PHASE 1: GUIDED BEGINNER FLOW (SCOPED TO beginner MODE)          */
+/* ================================================================ */
+#screen-guided,
+#guided-stepper {
+  display: none;
+}
+
+[data-experience-mode="beginner"] #primary-nav,
+[data-experience-mode="beginner"] #step-stepper,
+[data-experience-mode="beginner"] #btn-open-setup,
+[data-experience-mode="beginner"] #screen-setup,
+[data-experience-mode="beginner"] #screen-studio,
+[data-experience-mode="beginner"] #screen-looper,
+[data-experience-mode="beginner"] #screen-journal {
+  display: none !important;
+}
+
+[data-experience-mode="beginner"] #guided-stepper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.guided-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.guided-step-pill:hover {
+  color: var(--text);
+  border-color: #3d4b61;
+}
+
+.guided-step-pill.active {
+  color: #071018;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.guided-step-pill.completed {
+  color: var(--emerald);
+  border-color: rgba(52, 211, 153, 0.45);
+  background: var(--emerald-soft);
+}
+
+.guided-step-pill.skipped {
+  color: var(--amber);
+  border-color: rgba(245, 158, 11, 0.45);
+  background: var(--amber-soft);
+}
+
+.guided-step-pill.stale {
+  color: var(--crimson);
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(248, 113, 113, 0.12);
+}
+
+[data-experience-mode="beginner"] #screen-guided {
+  flex: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 20px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.guided-shell {
+  width: 100%;
+  max-width: 780px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 24px 28px 18px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
+
+.guided-pane {
+  display: none;
+}
+
+[data-experience-mode="beginner"][data-guided-step="audio-check"] .guided-pane[data-guided-pane="audio-check"],
+[data-experience-mode="beginner"][data-guided-step="range-check"] .guided-pane[data-guided-pane="range-check"],
+[data-experience-mode="beginner"][data-guided-step="warmup"] .guided-pane[data-guided-pane="warmup"],
+[data-experience-mode="beginner"][data-guided-step="exercise"] .guided-pane[data-guided-pane="exercise"],
+[data-experience-mode="beginner"][data-guided-step="summary"] .guided-pane[data-guided-pane="summary"] {
+  display: block;
+}
+
+.guided-monitor-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+
+.guided-monitor-badge.ok {
+  color: var(--emerald);
+  background: var(--emerald-soft);
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+.guided-monitor-badge.warn {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.guided-monitor-badge.muted {
+  color: var(--text-dim);
+  background: var(--surface-elev);
+}
+
+.guided-range-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+
+.guided-range-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.guided-preset-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #0e1218;
+  border: 1px solid var(--border);
+}
+
+.guided-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.guided-warmup-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.guided-timer {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--emerald);
+}
+
+.guided-canvas {
+  width: 100%;
+  height: 250px;
+  display: block;
+}
+
+.guided-ex-cue-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.guided-ex-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.guided-loop-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.guided-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+.guided-summary-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #1d2430;
+}
+
+.guided-nav {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+@media (pointer: coarse) {
+  [data-experience-mode="beginner"] .guided-step-pill {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 860px) {
+  [data-experience-mode="beginner"] #screen-guided {
+    padding: 12px;
+  }
+  .guided-shell {
+    padding: 16px;
+  }
+  .guided-range-grid,
+  .guided-preset-grid,
+  .guided-summary-grid {
+    grid-template-columns: 1fr;
+  }
+  .guided-canvas {
+    height: 220px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-experience-mode="beginner"] .progress-fill,
+  [data-experience-mode="beginner"] .btn,
+  [data-experience-mode="beginner"] .guided-step-pill {
+    transition: none;
+  }
+}
+
+@supports (padding: env(safe-area-inset-bottom)) {
+  [data-experience-mode="beginner"] #screen-guided {
+    padding-bottom: calc(20px + env(safe-area-inset-bottom));
+  }
+}

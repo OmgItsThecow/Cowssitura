@@ -1,5 +1,16 @@
-import type { ExerciseSpec, LessonStateSnapshot, VocalProfile } from "../types";
+import type {
+  CanvasRenderMode,
+  ExerciseSpec,
+  LessonStateSnapshot,
+  VocalProfile,
+} from "../types";
 import { midiToName, prepareCanvas, roundedRectPath } from "./helpers";
+
+const liveEmaByCanvas = new WeakMap<HTMLCanvasElement, number>();
+const BEGINNER_LIVE_EMA_ALPHA = 0.28;
+const BEGINNER_TRACE_EMA_ALPHA = 0.35;
+const BEGINNER_DRONE_TOLERANCE_SEMI = 0.28; // ±28 cents
+const NATURAL_PITCH_CLASSES = new Set([0, 2, 4, 5, 7, 9, 11]);
 
 export interface CorridorDrawOptions {
   canvas: HTMLCanvasElement;
@@ -11,6 +22,7 @@ export interface CorridorDrawOptions {
   profile: VocalProfile | null;
   higherLabel: string;
   lowerLabel: string;
+  renderMode?: CanvasRenderMode;
 }
 
 export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
@@ -24,11 +36,13 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
     profile,
     higherLabel,
     lowerLabel,
+    renderMode = "studio",
   } = opts;
   if (!spec) return;
   const prep = prepareCanvas(canvas);
   if (!prep) return;
   const { ctx, w, h } = prep;
+  const isBeginner = renderMode === "beginner";
 
   const totalBeats = Math.max(1, spec.sing_beats);
 
@@ -51,7 +65,7 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
   const xForBeat = (b: number) => padL + (b / totalBeats) * plotW;
   const yForMidi = (m: number) => padT + ((maxMidi - m) / (maxMidi - minMidi)) * plotH;
 
-  if (profile) {
+  if (profile && !isBeginner) {
     const pyTop = yForMidi(Math.min(maxMidi, profile.passaggio_high_midi));
     const pyBot = yForMidi(Math.max(minMidi, profile.passaggio_low_midi));
     if (pyBot > pyTop) {
@@ -60,42 +74,91 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
     }
   }
 
-  ctx.font = "10.5px monospace";
-  ctx.textAlign = "right";
-  ctx.textBaseline = "middle";
-  for (let m = Math.ceil(minMidi); m <= Math.floor(maxMidi); m++) {
-    const y = yForMidi(m);
-    const isRoot = (m - root) % 12 === 0;
-    ctx.strokeStyle = isRoot ? "#253245" : "#151b24";
-    ctx.lineWidth = isRoot ? 1.2 : 1;
-    ctx.beginPath();
-    ctx.moveTo(padL, y);
-    ctx.lineTo(w - padR, y);
-    ctx.stroke();
+  if (isBeginner) {
+    const targetNotes = new Set<number>();
+    for (const seg of spec.segments) {
+      targetNotes.add(Math.round(root + seg.start_semitone));
+      targetNotes.add(Math.round(root + seg.end_semitone));
+    }
+    ctx.font = "11.5px sans-serif";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    let lastLabelY = -Infinity;
+    for (let m = Math.floor(maxMidi); m >= Math.ceil(minMidi); m--) {
+      const pc = ((m % 12) + 12) % 12;
+      const isTarget = targetNotes.has(m);
+      const isNatural = NATURAL_PITCH_CLASSES.has(pc);
+      if (!isTarget && !isNatural) continue;
 
-    ctx.fillStyle = isRoot ? "#94a3b8" : "#4b586e";
-    ctx.fillText(midiToName(m), padL - 8, y);
-  }
+      const y = yForMidi(m);
+      const isRoot = (m - root) % 12 === 0;
+      ctx.strokeStyle = isRoot
+        ? "rgba(52, 211, 153, 0.28)"
+        : "rgba(148, 163, 184, 0.12)";
+      ctx.lineWidth = isRoot ? 1.3 : 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
 
-  ctx.textAlign = "center";
-  ctx.textBaseline = "top";
-  for (let b = 0; b <= Math.ceil(totalBeats); b++) {
-    const x = xForBeat(b);
-    const isBar = b % 4 === 0;
-    ctx.strokeStyle = isBar ? "#243041" : "#151c26";
-    ctx.lineWidth = isBar ? 1.2 : 1;
-    ctx.beginPath();
-    ctx.moveTo(x, padT);
-    ctx.lineTo(x, h - padB);
-    ctx.stroke();
-    if (totalBeats <= 10 || b % 2 === 0) {
-      ctx.fillStyle = isBar ? "#94a3b8" : "#4b586e";
-      ctx.fillText(`${b + 1}`, x, h - padB + 7);
+      if (Math.abs(y - lastLabelY) >= 18) {
+        ctx.fillStyle = isRoot || isTarget ? "#e2e8f0" : "#64748b";
+        ctx.fillText(midiToName(m), padL - 8, y);
+        lastLabelY = y;
+      }
+    }
+
+    for (let b = 0; b <= Math.ceil(totalBeats); b++) {
+      if (b % 4 !== 0) continue;
+      const x = xForBeat(b);
+      ctx.strokeStyle = "#192230";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, padT);
+      ctx.lineTo(x, h - padB);
+      ctx.stroke();
+    }
+  } else {
+    ctx.font = "10.5px monospace";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let m = Math.ceil(minMidi); m <= Math.floor(maxMidi); m++) {
+      const y = yForMidi(m);
+      const isRoot = (m - root) % 12 === 0;
+      ctx.strokeStyle = isRoot ? "#253245" : "#151b24";
+      ctx.lineWidth = isRoot ? 1.2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+
+      ctx.fillStyle = isRoot ? "#94a3b8" : "#4b586e";
+      ctx.fillText(midiToName(m), padL - 8, y);
+    }
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (let b = 0; b <= Math.ceil(totalBeats); b++) {
+      const x = xForBeat(b);
+      const isBar = b % 4 === 0;
+      ctx.strokeStyle = isBar ? "#243041" : "#151c26";
+      ctx.lineWidth = isBar ? 1.2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(x, padT);
+      ctx.lineTo(x, h - padB);
+      ctx.stroke();
+      if (totalBeats <= 10 || b % 2 === 0) {
+        ctx.fillStyle = isBar ? "#94a3b8" : "#4b586e";
+        ctx.fillText(`${b + 1}`, x, h - padB + 7);
+      }
     }
   }
 
   const isSingingThis = lesson.stage === "Sing" && lesson.exercise_id === spec.id;
-  const halfSemi = spec.corridor_cents / 100.0;
+  const visualCorridorCents = isBeginner
+    ? Math.min(60, Math.max(28, spec.corridor_cents) + 12)
+    : spec.corridor_cents;
+  const halfSemi = visualCorridorCents / 100.0;
 
   for (const seg of spec.segments) {
     const x0 = xForBeat(seg.start_beat);
@@ -114,13 +177,31 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
     ctx.lineTo(x0, yForMidi(m0 - halfSemi));
     ctx.closePath();
 
-    ctx.fillStyle = isActive ? "rgba(56, 189, 248, 0.32)" : "rgba(56, 189, 248, 0.14)";
+    ctx.fillStyle = isBeginner
+      ? isActive
+        ? "rgba(52, 211, 153, 0.30)"
+        : "rgba(52, 211, 153, 0.14)"
+      : isActive
+        ? "rgba(56, 189, 248, 0.32)"
+        : "rgba(56, 189, 248, 0.14)";
     ctx.fill();
-    ctx.strokeStyle = isActive ? "#7dd3fc" : "rgba(56, 189, 248, 0.45)";
+    ctx.strokeStyle = isBeginner
+      ? isActive
+        ? "#6ee7b7"
+        : "rgba(52, 211, 153, 0.45)"
+      : isActive
+        ? "#7dd3fc"
+        : "rgba(56, 189, 248, 0.45)";
     ctx.lineWidth = isActive ? 2.2 : 1.4;
     ctx.stroke();
 
-    ctx.strokeStyle = isActive ? "rgba(186, 230, 253, 0.55)" : "rgba(56, 189, 248, 0.22)";
+    ctx.strokeStyle = isBeginner
+      ? isActive
+        ? "rgba(167, 243, 208, 0.55)"
+        : "rgba(52, 211, 153, 0.22)"
+      : isActive
+        ? "rgba(186, 230, 253, 0.55)"
+        : "rgba(56, 189, 248, 0.22)";
     ctx.setLineDash([4, 4]);
     ctx.beginPath();
     ctx.moveTo(x0, yForMidi(m0));
@@ -138,21 +219,31 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
   }
 
   if (!hideTraceNow && lesson.trace.length > 0 && lesson.exercise_id === spec.id) {
-    ctx.lineWidth = 3.1;
+    ctx.lineWidth = isBeginner ? 3.4 : 3.1;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     let prevX: number | null = null;
     let prevY: number | null = null;
+    let emaMidi: number | null = null;
 
     for (const pt of lesson.trace) {
       const m = pt.center_midi ?? pt.raw_midi;
       if (m === null || m < minMidi - 1 || m > maxMidi + 1) {
         prevX = null;
         prevY = null;
+        emaMidi = null;
         continue;
       }
       const x = xForBeat(pt.beat);
-      const y = yForMidi(m);
+      const isGap = prevX !== null && Math.abs(x - prevX) >= 35;
+      if (isBeginner) {
+        emaMidi =
+          emaMidi === null || isGap || Math.abs(m - emaMidi) > 4
+            ? m
+            : emaMidi + BEGINNER_TRACE_EMA_ALPHA * (m - emaMidi);
+      }
+      const plotMidi = isBeginner && emaMidi !== null ? emaMidi : m;
+      const y = yForMidi(plotMidi);
 
       let stroke = "#34d399";
       if (pt.in_grace_window) {
@@ -164,11 +255,13 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
         if (seg) {
           const frac = seg.duration_beats > 0 ? (pt.beat - seg.start_beat) / seg.duration_beats : 0;
           const target = root + seg.start_semitone + (seg.end_semitone - seg.start_semitone) * frac;
-          if (Math.abs((m - target) * 100) > spec.corridor_cents) stroke = "#f59e0b";
+          if (Math.abs((m - target) * 100) > visualCorridorCents) {
+            stroke = isBeginner ? "#fbbf24" : "#f59e0b";
+          }
         }
       }
 
-      if (prevX !== null && prevY !== null && Math.abs(x - prevX) < 35) {
+      if (prevX !== null && prevY !== null && !isGap) {
         ctx.strokeStyle = stroke;
         ctx.beginPath();
         ctx.moveTo(prevX, prevY);
@@ -190,10 +283,19 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
     ctx.stroke();
 
     if (!hideTraceNow && liveCenterMidi !== null) {
-      if (liveCenterMidi >= minMidi && liveCenterMidi <= maxMidi) {
+      let drawMidi = liveCenterMidi;
+      if (isBeginner) {
+        const prevLive = liveEmaByCanvas.get(canvas);
+        drawMidi =
+          prevLive === undefined || Math.abs(liveCenterMidi - prevLive) > 4
+            ? liveCenterMidi
+            : prevLive + BEGINNER_LIVE_EMA_ALPHA * (liveCenterMidi - prevLive);
+        liveEmaByCanvas.set(canvas, drawMidi);
+      }
+      if (drawMidi >= minMidi && drawMidi <= maxMidi) {
         ctx.fillStyle = "#34d399";
         ctx.beginPath();
-        ctx.arc(px, yForMidi(liveCenterMidi), 5.5, 0, Math.PI * 2);
+        ctx.arc(px, yForMidi(drawMidi), isBeginner ? 6 : 5.5, 0, Math.PI * 2);
         ctx.fill();
       } else {
         const tooLow = liveCenterMidi < minMidi;
@@ -216,7 +318,11 @@ export function drawCorridorCanvas(opts: CorridorDrawOptions): void {
         ctx.textBaseline = "middle";
         ctx.fillText(label, clampedX + pillW / 2, pillY + pillH / 2);
       }
+    } else if (isBeginner) {
+      liveEmaByCanvas.delete(canvas);
     }
+  } else if (isBeginner) {
+    liveEmaByCanvas.delete(canvas);
   }
 }
 
@@ -232,13 +338,22 @@ export interface DroneDrawOptions {
     fifth: string;
     oct: string;
   };
+  renderMode?: CanvasRenderMode;
 }
 
 export function drawDroneCanvas(opts: DroneDrawOptions): void {
-  const { canvas, rootMidi, liveCenterMidi, history, intervalLabels } = opts;
+  const {
+    canvas,
+    rootMidi,
+    liveCenterMidi,
+    history,
+    intervalLabels,
+    renderMode = "studio",
+  } = opts;
   const prep = prepareCanvas(canvas);
   if (!prep) return;
   const { ctx, w, h } = prep;
+  const isBeginner = renderMode === "beginner";
 
   const minMidi = rootMidi - 2;
   const maxMidi = rootMidi + 14;
@@ -250,50 +365,94 @@ export function drawDroneCanvas(opts: DroneDrawOptions): void {
   const plotH = h - padT - padB;
   const yFor = (m: number) => padT + ((maxMidi - m) / (maxMidi - minMidi)) * plotH;
 
-  const degrees: [number, string, boolean][] = [
-    [0, intervalLabels.root, true],
-    [3, "m3", false],
-    [4, intervalLabels.maj3, false],
-    [5, intervalLabels.fourth, false],
-    [7, intervalLabels.fifth, true],
-    [10, "m7", false],
-    [12, intervalLabels.oct, true],
-  ];
+  const degrees: [number, string, boolean][] = isBeginner
+    ? [
+        [0, intervalLabels.root, true],
+        [7, intervalLabels.fifth, true],
+        [12, intervalLabels.oct, true],
+      ]
+    : [
+        [0, intervalLabels.root, true],
+        [3, "m3", false],
+        [4, intervalLabels.maj3, false],
+        [5, intervalLabels.fourth, false],
+        [7, intervalLabels.fifth, true],
+        [10, "m7", false],
+        [12, intervalLabels.oct, true],
+      ];
 
-  ctx.font = "11px monospace";
+  if (isBeginner) {
+    for (const [semi] of degrees) {
+      const yTop = yFor(rootMidi + semi + BEGINNER_DRONE_TOLERANCE_SEMI);
+      const yBot = yFor(rootMidi + semi - BEGINNER_DRONE_TOLERANCE_SEMI);
+      ctx.fillStyle =
+        semi === 0 ? "rgba(52, 211, 153, 0.16)" : "rgba(52, 211, 153, 0.08)";
+      ctx.fillRect(padL, yTop, plotW, Math.max(4, yBot - yTop));
+    }
+  }
+
+  ctx.font = isBeginner ? "11.5px sans-serif" : "11px monospace";
   ctx.textBaseline = "middle";
   for (const [semi, label, strong] of degrees) {
     const y = yFor(rootMidi + semi);
-    ctx.strokeStyle = strong ? "rgba(56, 189, 248, 0.45)" : "rgba(148, 163, 184, 0.18)";
+    ctx.strokeStyle = isBeginner
+      ? semi === 0
+        ? "rgba(52, 211, 153, 0.65)"
+        : "rgba(52, 211, 153, 0.28)"
+      : strong
+        ? "rgba(56, 189, 248, 0.45)"
+        : "rgba(148, 163, 184, 0.18)";
     ctx.lineWidth = strong ? 1.6 : 1;
     ctx.beginPath();
     ctx.moveTo(padL, y);
     ctx.lineTo(w - padR, y);
     ctx.stroke();
 
-    ctx.fillStyle = strong ? "#bae6fd" : "#64748b";
+    ctx.fillStyle = strong ? (isBeginner ? "#e2e8f0" : "#bae6fd") : "#64748b";
     ctx.textAlign = "right";
     ctx.fillText(midiToName(rootMidi + semi), padL - 8, y);
-    ctx.textAlign = "left";
-    ctx.fillText(label, padL + 8, y - 8);
+    if (!isBeginner || semi === 0) {
+      ctx.textAlign = "left";
+      ctx.fillText(label, padL + 8, y - 8);
+    }
   }
 
   const maxPts = 180;
-  ctx.lineWidth = 3;
+  ctx.lineWidth = isBeginner ? 3.4 : 3;
   ctx.lineCap = "round";
   let prevX: number | null = null;
   let prevY: number | null = null;
+  let emaMidi: number | null = null;
   for (let i = 0; i < history.length; i++) {
     const m = history[i];
     if (m === null || m < minMidi || m > maxMidi) {
       prevX = null;
       prevY = null;
+      emaMidi = null;
       continue;
     }
+    if (isBeginner) {
+      emaMidi =
+        emaMidi === null || Math.abs(m - emaMidi) > 4
+          ? m
+          : emaMidi + BEGINNER_TRACE_EMA_ALPHA * (m - emaMidi);
+    }
+    const plotMidi = isBeginner && emaMidi !== null ? emaMidi : m;
     const x = padL + (i / maxPts) * plotW;
-    const y = yFor(m);
+    const y = yFor(plotMidi);
     if (prevX !== null && prevY !== null) {
-      ctx.strokeStyle = "#34d399";
+      let stroke = "#34d399";
+      if (isBeginner) {
+        const nearestDist = Math.min(
+          Math.abs(plotMidi - rootMidi),
+          Math.abs(plotMidi - (rootMidi + 7)),
+          Math.abs(plotMidi - (rootMidi + 12))
+        );
+        if (nearestDist > BEGINNER_DRONE_TOLERANCE_SEMI) {
+          stroke = "#fbbf24";
+        }
+      }
+      ctx.strokeStyle = stroke;
       ctx.beginPath();
       ctx.moveTo(prevX, prevY);
       ctx.lineTo(x, y);
@@ -304,10 +463,21 @@ export function drawDroneCanvas(opts: DroneDrawOptions): void {
   }
 
   if (liveCenterMidi !== null && liveCenterMidi >= minMidi && liveCenterMidi <= maxMidi) {
+    let drawMidi = liveCenterMidi;
+    if (isBeginner) {
+      const prevLive = liveEmaByCanvas.get(canvas);
+      drawMidi =
+        prevLive === undefined || Math.abs(liveCenterMidi - prevLive) > 4
+          ? liveCenterMidi
+          : prevLive + BEGINNER_LIVE_EMA_ALPHA * (liveCenterMidi - prevLive);
+      liveEmaByCanvas.set(canvas, drawMidi);
+    }
     const x = padL + (Math.max(0, history.length - 1) / maxPts) * plotW;
     ctx.fillStyle = "#34d399";
     ctx.beginPath();
-    ctx.arc(x, yFor(liveCenterMidi), 6, 0, Math.PI * 2);
+    ctx.arc(x, yFor(drawMidi), 6, 0, Math.PI * 2);
     ctx.fill();
+  } else if (isBeginner) {
+    liveEmaByCanvas.delete(canvas);
   }
 }

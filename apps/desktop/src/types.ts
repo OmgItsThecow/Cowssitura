@@ -1,9 +1,58 @@
 export type AppMode = "setup" | "studio" | "looper" | "journal";
 export type ExperienceMode = "beginner" | "studio";
+export type GuidedStepId = "audio-check" | "range-check" | "warmup" | "exercise" | "summary";
+export type StepStatus = "pending" | "completed" | "skipped" | "stale";
+export type CanvasRenderMode = "beginner" | "studio";
+export type GuidedRangePresetId = "low" | "medium" | "high";
 export type MonitoringMode = "Off" | "ComfortReverbOnly" | "DryAndReverb";
 export type ProfilerStage = "Idle" | "Speaking" | "LowRange" | "HighRange";
 export type LessonStage = "Idle" | "Contextualize" | "AudiateBreathe" | "Sing" | "Review";
 export type DroneVoicing = "WarmFifth" | "Tanpura" | "OctaveRoot";
+
+export const GUIDED_STEP_ORDER: readonly GuidedStepId[] = [
+  "audio-check",
+  "range-check",
+  "warmup",
+  "exercise",
+  "summary",
+] as const;
+
+export function isGuidedStepId(v: unknown): v is GuidedStepId {
+  return (
+    v === "audio-check" ||
+    v === "range-check" ||
+    v === "warmup" ||
+    v === "exercise" ||
+    v === "summary"
+  );
+}
+
+export function isStepStatus(v: unknown): v is StepStatus {
+  return v === "pending" || v === "completed" || v === "skipped" || v === "stale";
+}
+
+export function isGuidedRangePresetId(v: unknown): v is GuidedRangePresetId {
+  return v === "low" || v === "medium" || v === "high";
+}
+
+export interface GuidedDetectedRange {
+  lowMidi: number;
+  highMidi: number;
+  centerMidi: number;
+  isFallback: boolean;
+  presetId?: GuidedRangePresetId;
+}
+
+export interface GuidedProgress {
+  version: 1;
+  currentStep: GuidedStepId;
+  steps: Record<GuidedStepId, StepStatus>;
+  calibratedRttMs: number | null;
+  lastInputDeviceLabel: string | null;
+  detectedRange: GuidedDetectedRange | null;
+  completedSessionsCount: number;
+  lastSessionDateIso: string | null;
+}
 
 export function isMonitoringMode(v: string | null): v is MonitoringMode {
   return v === "Off" || v === "ComfortReverbOnly" || v === "DryAndReverb";
