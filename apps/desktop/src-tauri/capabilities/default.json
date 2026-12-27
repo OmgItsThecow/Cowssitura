@@ -4,8 +4,6 @@
   "description": "Default capability for Cowssitura studio main window",
   "windows": ["main"],
   "permissions": [
-    "core:default",
-    "updater:default",
-    "process:default"
+    "core:default"
   ]
 }
