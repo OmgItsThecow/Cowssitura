@@ -1,11 +1,18 @@
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import {
+  countSessionsThisWeek,
   detectInputDeviceChange,
+  getLocalDateIso,
+  getSuggestedGuidedDrill,
+  hasCompletedGuidedSetup,
   loadGuidedProgress,
+  recordCompletedGuidedSession,
+  resolveStartupGuidedProgress,
   safeInvoke,
   saveGuidedProgress,
   setApiErrorReporter,
+  type GuidedDrillSuggestion,
   type InputDeviceChangeCheck,
 } from "./api";
 import { drawCorridorCanvas, drawDroneCanvas } from "./canvas/corridor";
@@ -466,6 +473,9 @@ async function setExperienceMode(mode: ExperienceMode): Promise<void> {
     await guidedFlow.activate();
   } else {
     guidedFlow.syncDomAttributes();
+    if (appMode === "journal") {
+      await refreshJournalUI();
+    }
     markStaticCanvasDirty();
     schedulePoll();
   }
@@ -812,6 +822,13 @@ class GuidedFlowController {
   private deviceChangeInfo: InputDeviceChangeCheck | null = null;
   private webAudioCtx: AudioContext | null = null;
   private webAudioStopFn: (() => void) | null = null;
+  private returnToPracticeStep: GuidedStepId | null = null;
+  private setupUpdatedSinceReenter = false;
+  private savingSession = false;
+  private saveErrorMessage: string | null = null;
+  private currentDrillSuggestion: GuidedDrillSuggestion = getSuggestedGuidedDrill(
+    this.progress.completedSessionsCount
+  );
 
   isEarTrainingOnly(): boolean {
     return this.earTrainingOnly;
@@ -996,14 +1013,62 @@ class GuidedFlowController {
     saveGuidedProgress(this.progress);
   }
 
+  applyStartupRouting(): void {
+    const { progress, bypassedToWarmup } = resolveStartupGuidedProgress(this.progress);
+    this.progress = progress;
+    if (bypassedToWarmup || (progress.currentStep === "warmup" && progress.steps.summary !== "completed")) {
+      this.savedCurrentTake = false;
+      this.saveErrorMessage = null;
+    }
+    saveGuidedProgress(this.progress);
+    this.currentDrillSuggestion = getSuggestedGuidedDrill(this.progress.completedSessionsCount);
+  }
+
+  isReenteringSetup(): boolean {
+    return (
+      this.returnToPracticeStep !== null &&
+      (this.progress.currentStep === "audio-check" || this.progress.currentStep === "range-check")
+    );
+  }
+
+  markSetupUpdated(): void {
+    if (this.isReenteringSetup()) {
+      this.setupUpdatedSinceReenter = true;
+      this.refreshUI();
+    }
+  }
+
+  async returnToPractice(): Promise<void> {
+    const target: GuidedStepId = this.returnToPracticeStep ?? "warmup";
+    if (
+      this.progress.currentStep === "audio-check" &&
+      (this.setupUpdatedSinceReenter ||
+        (engineRunning && this.progress.steps["audio-check"] === "stale"))
+    ) {
+      const activeIn = getActiveInputDeviceLabel();
+      if (activeIn) this.progress.lastInputDeviceLabel = activeIn;
+      const defaultIn = getDefaultInputDeviceLabel();
+      if (defaultIn) this.progress.lastDefaultInputDeviceLabel = defaultIn;
+      this.deviceChangeInfo = null;
+      this.progress.steps["audio-check"] = "completed";
+      saveGuidedProgress(this.progress);
+    }
+    this.returnToPracticeStep = null;
+    this.setupUpdatedSinceReenter = false;
+    await this.goToStep(target);
+  }
+
   syncDomAttributes(): void {
     const mode = experienceMode;
+    const daily = String(hasCompletedGuidedSetup(this.progress));
     document.documentElement.setAttribute("data-experience-mode", mode);
     document.documentElement.setAttribute("data-guided-step", this.progress.currentStep);
+    document.documentElement.setAttribute("data-guided-daily", daily);
     const app = document.getElementById("app");
     if (app) {
       app.setAttribute("data-experience-mode", mode);
       app.setAttribute("data-guided-step", this.progress.currentStep);
+      app.setAttribute("data-guided-daily", daily);
     }
   }
 
@@ -1074,9 +1139,21 @@ class GuidedFlowController {
 
     const step = this.progress.currentStep;
     const idx = GUIDED_STEP_ORDER.indexOf(step);
+    const dailyFlow = hasCompletedGuidedSetup(this.progress);
+    const reentering = this.isReenteringSetup();
+
+    $("guided-s3-kicker").textContent = t(
+      dailyFlow ? "guided.daily.s3Kicker" : "guided.s3.kicker"
+    );
+    $("guided-s4-kicker").textContent = t(
+      dailyFlow ? "guided.daily.s4Kicker" : "guided.s4.kicker"
+    );
+    $("guided-s5-kicker").textContent = t(
+      dailyFlow ? "guided.daily.s5Kicker" : "guided.s5.kicker"
+    );
 
     const backBtn = $<HTMLButtonElement>("btn-guided-back");
-    backBtn.disabled = idx <= 0;
+    backBtn.disabled = idx <= 0 || (dailyFlow && step === "warmup");
     backBtn.textContent = t("guided.nav.back");
 
     const skipBtn = $<HTMLButtonElement>("btn-guided-skip");
@@ -1091,7 +1168,39 @@ class GuidedFlowController {
       exercise: "guided.nav.seeSummary",
       summary: "guided.nav.done",
     };
-    contBtn.textContent = t(ctaKeys[step]);
+    if (
+      reentering &&
+      ((step === "audio-check" && this.progress.steps["range-check"] === "completed") ||
+        step === "range-check")
+    ) {
+      contBtn.textContent = t("guided.nav.returnToPractice");
+      contBtn.disabled = false;
+    } else if (step === "summary") {
+      contBtn.textContent = this.savingSession
+        ? t("guided.s5.saving")
+        : this.savedCurrentTake
+          ? t("guided.nav.done")
+          : t("guided.nav.saveFinish");
+      contBtn.disabled = this.savingSession;
+    } else {
+      contBtn.textContent = t(ctaKeys[step]);
+      contBtn.disabled = false;
+    }
+
+    // Re-entering setup bar
+    const reenterBar = $("guided-reenter-bar");
+    reenterBar.classList.toggle("hidden", !reentering);
+    reenterBar.classList.toggle("updated", this.setupUpdatedSinceReenter);
+    if (reentering) {
+      $("guided-reenter-text").textContent = this.setupUpdatedSinceReenter
+        ? t("guided.reenter.updated")
+        : t("guided.reenter.hint");
+      const retBtn = $<HTMLButtonElement>("btn-guided-return-practice");
+      retBtn.className = this.setupUpdatedSinceReenter ? "btn btn-primary" : "btn btn-secondary";
+      retBtn.textContent = this.setupUpdatedSinceReenter
+        ? t("guided.reenter.returnReadyBtn")
+        : t("guided.reenter.returnBtn");
+    }
 
     // Device-changed non-blocking banner
     const devBanner = $("guided-device-changed-banner");
@@ -1231,6 +1340,11 @@ class GuidedFlowController {
         : "";
 
     // Step 4 exercise info
+    const suggestion = this.currentDrillSuggestion;
+    $("guided-ex-rotation").textContent = t("guided.s4.drillRotation", {
+      i: suggestion.rotationIndex + 1,
+      n: suggestion.rotationLength,
+    });
     if (selectedExercise) {
       const copy = exCopy(selectedExercise);
       $("guided-ex-title").textContent = copy.title;
@@ -1247,13 +1361,26 @@ class GuidedFlowController {
     }
 
     // Step 5 summary
+    const saveBtn = $<HTMLButtonElement>("btn-guided-save-journal");
+    saveBtn.disabled = this.savingSession || this.savedCurrentTake;
+    saveBtn.textContent = this.savingSession
+      ? t("guided.s5.saving")
+      : this.savedCurrentTake
+        ? t("guided.s5.savedBtn")
+        : t("guided.s5.save");
+
+    const saveEl = $("guided-save-status");
     if (this.savedCurrentTake) {
-      const saveEl = $("guided-save-status");
       saveEl.className = "result-banner ok";
       saveEl.textContent = t("guided.s5.saved");
+    } else if (this.saveErrorMessage) {
+      saveEl.className = "result-banner warn";
+      saveEl.textContent = this.saveErrorMessage;
+    } else {
+      saveEl.className = "result-banner hidden";
+      saveEl.textContent = "";
     }
 
-    // Step 5 summary
     if (this.lastExerciseFeedback) {
       const fb = this.lastExerciseFeedback;
       const isGlide = selectedExercise?.category === "SovtGlide";
@@ -1266,9 +1393,16 @@ class GuidedFlowController {
       $("guided-sum-target-val").textContent = "--";
       $("guided-sum-flow-val").textContent = "--";
     }
-    $("guided-sessions-pill").textContent = t("guided.s5.sessionsCount", {
-      n: this.progress.completedSessionsCount,
-    });
+    const weeklyCount = countSessionsThisWeek(this.progress.sessionDatesIso);
+    $("guided-weekly-pill").textContent =
+      weeklyCount === 1
+        ? t("guided.s5.weeklyOne")
+        : t("guided.s5.weeklyMany", { n: weeklyCount });
+    const totalCount = this.progress.completedSessionsCount;
+    $("guided-sessions-pill").textContent =
+      totalCount === 1
+        ? t("guided.s5.totalOne")
+        : t("guided.s5.totalMany", { n: totalCount });
   }
 
   getWarmupRootMidi(): number {
@@ -1352,6 +1486,29 @@ class GuidedFlowController {
     }
   }
 
+  async selectExerciseForCurrentSession(): Promise<ExerciseSpec | null> {
+    if (exercises.length === 0) {
+      await loadExercises();
+    }
+    const suggestion = getSuggestedGuidedDrill(this.progress.completedSessionsCount);
+    this.currentDrillSuggestion = suggestion;
+    const drill =
+      exercises.find((e) => e.id === suggestion.exerciseId) ??
+      exercises.find(
+        (e) => e.id === GUIDED_SEQUENCE[suggestion.rotationIndex % GUIDED_SEQUENCE.length]
+      ) ??
+      exercises[0] ??
+      null;
+    if (drill) {
+      if (selectedExercise?.id !== drill.id) {
+        await selectExercise(drill);
+      } else {
+        await refreshChromaticPlan(drill);
+      }
+    }
+    return drill;
+  }
+
   async onEnterStep(step: GuidedStepId): Promise<void> {
     if (step === "audio-check") {
       if (!engineRunning && !this.earTrainingOnly && (lastKnownInputDevices.length === 0 || lastDeviceListError)) {
@@ -1368,21 +1525,11 @@ class GuidedFlowController {
       this.refreshUI();
       markStaticCanvasDirty();
     } else if (step === "exercise") {
-      if (exercises.length === 0) {
-        await loadExercises();
-      }
-      const drill =
-        exercises.find((e) => e.id === "voc-13531-mum") ??
-        exercises.find((e) => e.id === "sovt-5-siren") ??
-        exercises[0];
-      if (drill) {
-        await selectExercise(drill);
-      }
+      await this.selectExerciseForCurrentSession();
       this.refreshUI();
       markStaticCanvasDirty();
     } else if (step === "summary") {
-      this.savedCurrentTake = false;
-      $("guided-save-status").classList.add("hidden");
+      this.saveErrorMessage = null;
       this.refreshUI();
     }
   }
@@ -1409,8 +1556,21 @@ class GuidedFlowController {
 
   async goToStep(step: GuidedStepId): Promise<void> {
     if (step === this.progress.currentStep && this.active) return;
-    await this.onExitStep(this.progress.currentStep);
+    const prevStep = this.progress.currentStep;
+    const isPracticeStep = (s: GuidedStepId) =>
+      s === "warmup" || s === "exercise" || s === "summary";
+    const isSetupStep = (s: GuidedStepId) => s === "audio-check" || s === "range-check";
+    if (isPracticeStep(prevStep) && isSetupStep(step)) {
+      this.returnToPracticeStep = prevStep;
+      this.setupUpdatedSinceReenter = false;
+    } else if (isPracticeStep(step)) {
+      this.returnToPracticeStep = null;
+      this.setupUpdatedSinceReenter = false;
+    }
+
+    await this.onExitStep(prevStep);
     this.progress.currentStep = step;
+    this.progress.lastActiveDateIso = getLocalDateIso();
     saveGuidedProgress(this.progress);
     this.syncDomAttributes();
     this.renderStepper();
@@ -1418,6 +1578,19 @@ class GuidedFlowController {
     await this.onEnterStep(step);
     markStaticCanvasDirty();
     schedulePoll();
+  }
+
+  async startNextDailySession(): Promise<void> {
+    this.savedCurrentTake = false;
+    this.saveErrorMessage = null;
+    this.lastExerciseFeedback = null;
+    latestFeedback = null;
+    this.progress.steps.warmup = "pending";
+    this.progress.steps.exercise = "pending";
+    this.progress.steps.summary = "pending";
+    this.progress.lastActiveDateIso = getLocalDateIso();
+    saveGuidedProgress(this.progress);
+    await this.goToStep("warmup");
   }
 
   async completeCurrentStep(): Promise<void> {
@@ -1429,12 +1602,38 @@ class GuidedFlowController {
       const defaultIn = getDefaultInputDeviceLabel();
       if (defaultIn) this.progress.lastDefaultInputDeviceLabel = defaultIn;
       this.deviceChangeInfo = null;
+      this.progress.steps["audio-check"] = "completed";
+      saveGuidedProgress(this.progress);
+      if (
+        this.returnToPracticeStep !== null &&
+        this.progress.steps["range-check"] === "completed"
+      ) {
+        await this.returnToPractice();
+        return;
+      }
+    } else if (step === "range-check") {
+      if (!this.progress.detectedRange && !latestProfile) {
+        await this.applyFallbackRangePreset("medium", false);
+      } else {
+        this.progress.steps["range-check"] = "completed";
+        saveGuidedProgress(this.progress);
+      }
+      if (this.returnToPracticeStep !== null) {
+        await this.returnToPractice();
+        return;
+      }
+    } else if (step === "summary") {
+      if (!this.savedCurrentTake) {
+        await this.saveAndFinishSession();
+        return;
+      }
+      await this.startNextDailySession();
+      return;
+    } else {
+      this.progress.steps[step] = "completed";
+      saveGuidedProgress(this.progress);
     }
-    if (step === "range-check" && !this.progress.detectedRange && !latestProfile) {
-      await this.applyFallbackRangePreset("medium", false);
-    }
-    this.progress.steps[step] = "completed";
-    saveGuidedProgress(this.progress);
+
     if (idx + 1 < GUIDED_STEP_ORDER.length) {
       await this.goToStep(GUIDED_STEP_ORDER[idx + 1]);
     } else {
@@ -1487,11 +1686,18 @@ class GuidedFlowController {
       presetId,
     };
     this.progress.steps["range-check"] = "skipped";
+    if (this.isReenteringSetup()) {
+      this.setupUpdatedSinceReenter = true;
+    }
     saveGuidedProgress(this.progress);
     $("guided-range-presets").classList.add("hidden");
     this.refreshUI();
     if (advance) {
-      await this.goToStep("warmup");
+      if (this.returnToPracticeStep !== null) {
+        await this.returnToPractice();
+      } else {
+        await this.goToStep("warmup");
+      }
     }
   }
 
@@ -1515,6 +1721,9 @@ class GuidedFlowController {
     }
 
     saveGuidedProgress(this.progress);
+    if (this.isReenteringSetup()) {
+      this.setupUpdatedSinceReenter = true;
+    }
     this.refreshUI();
   }
 
@@ -1601,6 +1810,9 @@ class GuidedFlowController {
       isFallback: false,
     };
     this.progress.steps["range-check"] = "completed";
+    if (this.isReenteringSetup()) {
+      this.setupUpdatedSinceReenter = true;
+    }
     saveGuidedProgress(this.progress);
     this.refreshUI();
   }
@@ -1619,24 +1831,45 @@ class GuidedFlowController {
 
   recordExerciseTakeCompleted(fb: PhraseFeedback): void {
     this.lastExerciseFeedback = fb;
+    latestFeedback = fb;
+    this.savedCurrentTake = false;
+    this.saveErrorMessage = null;
     this.progress.steps.exercise = "completed";
     saveGuidedProgress(this.progress);
     $("guided-ex-status").textContent = localizeHeadline(fb.headline);
     this.refreshUI();
   }
 
-  recordSessionSaved(): void {
-    if (!this.savedCurrentTake) {
-      this.savedCurrentTake = true;
-      this.progress.completedSessionsCount += 1;
-      this.progress.lastSessionDateIso = new Date().toISOString().slice(0, 10);
-    }
-    this.progress.steps.summary = "completed";
-    saveGuidedProgress(this.progress);
-    const el = $("guided-save-status");
-    el.className = "result-banner ok";
-    el.textContent = t("guided.s5.saved");
+  async saveAndFinishSession(): Promise<boolean> {
+    if (this.savingSession) return false;
+    if (this.savedCurrentTake) return true;
+
+    this.savingSession = true;
+    this.saveErrorMessage = null;
     this.refreshUI();
+    try {
+      if (!selectedExercise) {
+        await this.selectExerciseForCurrentSession();
+      }
+      if (!engineRunning && !this.earTrainingOnly) {
+        await startEngine(false);
+      }
+      const saved = await saveCurrentTakeToJournal("studio", { allowWithoutEngine: true });
+      if (saved) {
+        this.savedCurrentTake = true;
+        this.progress = recordCompletedGuidedSession(this.progress);
+        saveGuidedProgress(this.progress);
+        this.currentDrillSuggestion = getSuggestedGuidedDrill(
+          this.progress.completedSessionsCount
+        );
+        return true;
+      }
+      this.saveErrorMessage = t("guided.s5.saveFailed");
+      return false;
+    } finally {
+      this.savingSession = false;
+      this.refreshUI();
+    }
   }
 }
 
@@ -1882,6 +2115,9 @@ async function startEngine(playWelcomeChord = true): Promise<boolean> {
     activeSampleRate = res.data;
     completedSteps.add(0);
     guidedFlow.hideMicRecovery();
+    if (isBeginner() && guidedFlow.getCurrentStep() === "audio-check") {
+      guidedFlow.markSetupUpdated();
+    }
 
     const gProg = guidedFlow.getProgress();
     if (
@@ -2550,11 +2786,14 @@ async function replayMirrorForDuration(singBeats: number, bpm: number): Promise<
   });
 }
 
-async function saveCurrentTakeToJournal(source: "studio" | "looper"): Promise<void> {
-  if (!engineRunning) return;
+async function saveCurrentTakeToJournal(
+  source: "studio" | "looper",
+  options?: { allowWithoutEngine?: boolean }
+): Promise<boolean> {
+  if (!engineRunning && !options?.allowWithoutEngine) return false;
   const spec = source === "studio" ? selectedExercise : looperActiveSpec;
   const fb = source === "studio" ? latestFeedback : looperFeedback;
-  if (!spec) return;
+  if (!spec) return false;
 
   const bpm = source === "studio" ? studioBpm : looperBpm;
   const keyName =
@@ -2589,7 +2828,9 @@ async function saveCurrentTakeToJournal(source: "studio" | "looper"): Promise<vo
         ? `Guardado "${saved.exercise_title}" (${saved.key_name}) en tu Diario local.`
         : `Saved "${saved.exercise_title}" (${saved.key_name}) to your offline Journal.`
     );
+    return true;
   }
+  return false;
 }
 
 async function refreshJournalUI(): Promise<void> {
@@ -3435,6 +3676,9 @@ function wireEvents(): void {
   $("btn-guided-dismiss-device-banner").addEventListener("click", () => {
     guidedFlow.dismissDeviceChangeBanner();
   });
+  $("btn-guided-return-practice").addEventListener("click", () => {
+    void guidedFlow.returnToPractice();
+  });
 
   $("btn-guided-cap-low").addEventListener("click", async () => {
     if (!engineRunning) {
@@ -3467,8 +3711,11 @@ function wireEvents(): void {
   $("btn-guided-warmup-toggle").addEventListener("click", () => void guidedFlow.toggleWarmup());
   $("btn-guided-warmup-reset").addEventListener("click", () => guidedFlow.resetWarmup());
 
-  $("btn-guided-ex-start").addEventListener("click", async () => {
+  const startGuidedExercise = async (): Promise<void> => {
     if (guidedFlow.isEarTrainingOnly() && !engineRunning) {
+      if (!selectedExercise) {
+        await guidedFlow.selectExerciseForCurrentSession();
+      }
       if (selectedExercise) {
         guidedFlow.playWebAudioExercisePreview(
           selectedExercise,
@@ -3478,8 +3725,13 @@ function wireEvents(): void {
       }
       return;
     }
+    if (!selectedExercise) {
+      await guidedFlow.selectExerciseForCurrentSession();
+    }
     await startActivePhrase(false);
-  });
+  };
+
+  $("btn-guided-ex-start").addEventListener("click", () => void startGuidedExercise());
   $("btn-guided-ex-stop").addEventListener("click", () => {
     guidedFlow.stopWebAudioFallback();
     if (engineRunning) void safeInvoke("stop_exercise_step");
@@ -3489,15 +3741,10 @@ function wireEvents(): void {
     if (!engineRunning || !selectedExercise) return;
     void replayMirrorForDuration(selectedExercise.sing_beats, studioBpm);
   });
-  $("btn-guided-save-journal").addEventListener("click", async () => {
-    if (!engineRunning) {
-      const ok = await startEngine(false);
-      if (!ok) return;
-    }
-    await saveCurrentTakeToJournal("studio");
-    guidedFlow.recordSessionSaved();
+  $("btn-guided-save-journal").addEventListener("click", () => {
+    void guidedFlow.saveAndFinishSession();
   });
-  $("btn-guided-again").addEventListener("click", () => void guidedFlow.goToStep("warmup"));
+  $("btn-guided-again").addEventListener("click", () => void guidedFlow.startNextDailySession());
   $("btn-guided-open-studio").addEventListener("click", async () => {
     await setExperienceMode("studio");
     await setAppMode("studio");
@@ -3923,7 +4170,7 @@ function wireEvents(): void {
       if (e.code === "Space") {
         e.preventDefault();
         if (gStep === "warmup") void guidedFlow.toggleWarmup();
-        else if (gStep === "exercise") void startActivePhrase(false);
+        else if (gStep === "exercise") void startGuidedExercise();
         else if (gStep === "summary" && engineRunning && selectedExercise) {
           void replayMirrorForDuration(selectedExercise.sing_beats, studioBpm);
         }
@@ -4099,11 +4346,21 @@ window.addEventListener("DOMContentLoaded", async () => {
   }
   if (profRes.ok && profRes.data) {
     latestProfile = profRes.data;
+  } else {
+    const savedRange = guidedFlow.getProgress().detectedRange;
+    if (savedRange) {
+      latestProfile = buildVocalProfileFromRange(
+        savedRange.lowMidi,
+        savedRange.highMidi,
+        savedRange.presetId
+      );
+    }
   }
 
   await refreshDevices();
   await setLanguage(currentLang);
   guidedFlow.checkAudioDeviceChangeOnStartup(lastKnownInputDevices);
+  guidedFlow.applyStartupRouting();
 
   if (latestProfile || savedCalibration) {
     await setAppMode("studio");

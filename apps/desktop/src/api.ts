@@ -1,11 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
+  GUIDED_EXERCISE_ROTATION,
   GUIDED_STEP_ORDER,
   isGuidedRangePresetId,
   isGuidedStepId,
   isStepStatus,
   type AudioDeviceInfo,
   type GuidedDetectedRange,
+  type GuidedExerciseId,
   type GuidedProgress,
   type GuidedStepId,
   type StepStatus,
@@ -14,6 +16,37 @@ import {
 export type InvokeResult<T> = { ok: true; data: T } | { ok: false; error: string };
 
 export const GUIDED_PROGRESS_STORAGE_KEY = "cowssitura.guidedProgress.v1";
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_STORED_SESSION_DATES = 365;
+const DAY_MS = 86_400_000;
+
+export function getLocalDateIso(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function parseIsoDateString(raw: unknown): string | null {
+  return typeof raw === "string" && ISO_DATE_RE.test(raw) ? raw : null;
+}
+
+function parseSessionDates(
+  raw: unknown,
+  fallbackDate: string | null,
+  completedCount: number
+): string[] {
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((item): item is string => typeof item === "string" && ISO_DATE_RE.test(item))
+      .slice(-MAX_STORED_SESSION_DATES);
+  }
+  if (completedCount > 0 && fallbackDate !== null) {
+    return [fallbackDate];
+  }
+  return [];
+}
 
 let errorReporter: ((msg: string) => void) | null = null;
 
@@ -57,6 +90,8 @@ export function createDefaultGuidedProgress(): GuidedProgress {
     detectedRange: null,
     completedSessionsCount: 0,
     lastSessionDateIso: null,
+    sessionDatesIso: [],
+    lastActiveDateIso: null,
   };
 }
 
@@ -135,10 +170,13 @@ export function loadGuidedProgress(): GuidedProgress {
         ? Math.floor(obj.completedSessionsCount)
         : 0;
 
-    const lastSessionDateIso =
-      typeof obj.lastSessionDateIso === "string" && obj.lastSessionDateIso.length > 0
-        ? obj.lastSessionDateIso
-        : null;
+    const lastSessionDateIso = parseIsoDateString(obj.lastSessionDateIso);
+    const lastActiveDateIso = parseIsoDateString(obj.lastActiveDateIso);
+    const sessionDatesIso = parseSessionDates(
+      obj.sessionDatesIso,
+      lastSessionDateIso,
+      completedSessionsCount
+    );
 
     return {
       version: 1,
@@ -150,6 +188,8 @@ export function loadGuidedProgress(): GuidedProgress {
       detectedRange: parseDetectedRange(obj.detectedRange),
       completedSessionsCount,
       lastSessionDateIso,
+      sessionDatesIso,
+      lastActiveDateIso,
     };
   } catch {
     return fallback;
@@ -213,4 +253,110 @@ export function detectInputDeviceChange(
   }
 
   return { changed: false, previousLabel: prev, currentLabel: prev };
+}
+
+export function hasCompletedGuidedSetup(progress: GuidedProgress): boolean {
+  return (
+    progress.steps["audio-check"] === "completed" &&
+    progress.steps["range-check"] === "completed"
+  );
+}
+
+export interface StartupGuidedRoutingResult {
+  progress: GuidedProgress;
+  bypassedToWarmup: boolean;
+}
+
+export function resolveStartupGuidedProgress(
+  progress: GuidedProgress,
+  now: Date = new Date()
+): StartupGuidedRoutingResult {
+  const todayIso = getLocalDateIso(now);
+  if (!hasCompletedGuidedSetup(progress)) {
+    return { progress, bypassedToWarmup: false };
+  }
+
+  if (
+    progress.lastActiveDateIso === todayIso &&
+    (progress.currentStep === "warmup" || progress.currentStep === "exercise") &&
+    progress.steps.summary !== "completed"
+  ) {
+    return { progress, bypassedToWarmup: false };
+  }
+
+  return {
+    bypassedToWarmup: true,
+    progress: {
+      ...progress,
+      currentStep: "warmup",
+      lastActiveDateIso: todayIso,
+      steps: {
+        ...progress.steps,
+        warmup: "pending",
+        exercise: "pending",
+        summary: "pending",
+      },
+    },
+  };
+}
+
+export interface GuidedDrillSuggestion {
+  exerciseId: GuidedExerciseId;
+  rotationIndex: number;
+  rotationLength: number;
+  sessionNumber: number;
+}
+
+export function getSuggestedGuidedDrill(completedSessionsCount: number): GuidedDrillSuggestion {
+  const safeCount =
+    Number.isFinite(completedSessionsCount) && completedSessionsCount > 0
+      ? Math.floor(completedSessionsCount)
+      : 0;
+  const rotationLength = GUIDED_EXERCISE_ROTATION.length;
+  const rotationIndex = safeCount % rotationLength;
+  return {
+    exerciseId: GUIDED_EXERCISE_ROTATION[rotationIndex],
+    rotationIndex,
+    rotationLength,
+    sessionNumber: safeCount + 1,
+  };
+}
+
+export function countSessionsThisWeek(
+  sessionDatesIso: readonly string[],
+  now: Date = new Date()
+): number {
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  let count = 0;
+  for (const dateIso of sessionDatesIso) {
+    if (!ISO_DATE_RE.test(dateIso)) continue;
+    const [yStr, mStr, dStr] = dateIso.split("-");
+    const y = Number(yStr);
+    const m = Number(mStr);
+    const d = Number(dStr);
+    const entryUtc = Date.UTC(y, m - 1, d);
+    const diffDays = Math.round((todayUtc - entryUtc) / DAY_MS);
+    if (diffDays >= 0 && diffDays < 7) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function recordCompletedGuidedSession(
+  progress: GuidedProgress,
+  now: Date = new Date()
+): GuidedProgress {
+  const todayIso = getLocalDateIso(now);
+  return {
+    ...progress,
+    completedSessionsCount: progress.completedSessionsCount + 1,
+    lastSessionDateIso: todayIso,
+    lastActiveDateIso: todayIso,
+    sessionDatesIso: [...progress.sessionDatesIso, todayIso].slice(-MAX_STORED_SESSION_DATES),
+    steps: {
+      ...progress.steps,
+      summary: "completed",
+    },
+  };
 }

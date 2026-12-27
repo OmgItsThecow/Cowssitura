@@ -2099,3 +2099,85 @@ input[type="range"] {
     scroll-padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
   }
 }
+
+/* ================================================================ */
+/* PHASE 3: DAILY FLOW, RE-ENTER BAR & WEEKLY COUNTER               */
+/* ================================================================ */
+[data-experience-mode="beginner"][data-guided-daily="true"]
+  .guided-step-pill[data-guided-step-id="range-check"] {
+  margin-right: 6px;
+}
+
+[data-experience-mode="beginner"] .guided-reenter-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  background: var(--surface-elev);
+  border: 1px solid var(--border);
+  color: var(--text);
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+[data-experience-mode="beginner"] .guided-reenter-bar.updated {
+  background: var(--emerald-soft);
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+[data-experience-mode="beginner"] .guided-reenter-text {
+  flex: 1 1 220px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-dim);
+  overflow-wrap: break-word;
+}
+
+[data-experience-mode="beginner"] .guided-reenter-bar.updated .guided-reenter-text {
+  color: var(--emerald);
+}
+
+[data-experience-mode="beginner"] .guided-rotation-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
+  background: var(--surface-elev);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+[data-experience-mode="beginner"] .guided-weekly-strip {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 16px;
+}
+
+[data-experience-mode="beginner"] .guided-weekly-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--emerald);
+  background: var(--emerald-soft);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  [data-experience-mode="beginner"] .guided-reenter-bar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

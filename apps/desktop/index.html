@@ -81,6 +81,13 @@
             </div>
           </div>
 
+          <div id="guided-reenter-bar" class="guided-reenter-bar hidden" role="status" aria-live="polite">
+            <span id="guided-reenter-text" class="guided-reenter-text"></span>
+            <button id="btn-guided-return-practice" class="btn btn-secondary" type="button" data-i18n="guided.reenter.returnBtn">
+              Return to Practice
+            </button>
+          </div>
+
           <!-- STEP 1: Audio Check -->
           <section class="guided-pane" data-guided-pane="audio-check">
             <span class="kicker" data-i18n="guided.s1.kicker">STEP 1 OF 5 · AUDIO CHECK</span>
@@ -277,7 +284,7 @@
 
           <!-- STEP 3: 45s Warm-Up -->
           <section class="guided-pane" data-guided-pane="warmup">
-            <span class="kicker" data-i18n="guided.s3.kicker">STEP 3 OF 5 · WARM-UP</span>
+            <span id="guided-s3-kicker" class="kicker" data-i18n="guided.s3.kicker">STEP 3 OF 5 · WARM-UP</span>
             <h2 data-i18n="guided.s3.title">45-second gentle warm-up</h2>
             <p class="lead" data-i18n="guided.s3.prompt">
               Follow the steady tone and hum gently to wake up your voice.
@@ -322,7 +329,7 @@
 
           <!-- STEP 4: Guided Exercise -->
           <section class="guided-pane" data-guided-pane="exercise">
-            <span class="kicker" data-i18n="guided.s4.kicker">STEP 4 OF 5 · GUIDED PRACTICE</span>
+            <span id="guided-s4-kicker" class="kicker" data-i18n="guided.s4.kicker">STEP 4 OF 5 · GUIDED PRACTICE</span>
             <h2 id="guided-ex-title" data-i18n="guided.s4.title">Guided vocal drill</h2>
             <p id="guided-ex-prompt" class="lead" data-i18n="guided.s4.prompt">
               Match the glowing path one note at a time—aim steady, not perfect.
@@ -331,6 +338,7 @@
             <div class="guided-ex-cue-row">
               <div class="guided-ex-meta">
                 <span id="guided-ex-key" class="pill pill-live mono">C4</span>
+                <span id="guided-ex-rotation" class="guided-rotation-pill mono">Drill 1 of 4</span>
                 <span id="guided-ex-phonetic" class="cue-phonetic">"Mum"</span>
                 <span class="guided-tip-inline">
                   <span class="small-label" data-i18n="guided.jargon.pitchTarget">Pitch Target</span>
@@ -382,7 +390,7 @@
 
           <!-- STEP 5: Replay & Summary -->
           <section class="guided-pane" data-guided-pane="summary">
-            <span class="kicker" data-i18n="guided.s5.kicker">STEP 5 OF 5 · SUMMARY</span>
+            <span id="guided-s5-kicker" class="kicker" data-i18n="guided.s5.kicker">STEP 5 OF 5 · SUMMARY</span>
             <h2 data-i18n="guided.s5.title">Session summary</h2>
             <p class="lead" data-i18n="guided.s5.prompt">
               Nice work. Listen back once to hear your tone, then log today's session.
@@ -427,11 +435,15 @@
 
             <div id="guided-save-status" class="result-banner hidden" aria-live="polite"></div>
 
+            <div class="guided-weekly-strip" aria-live="polite">
+              <span id="guided-weekly-pill" class="guided-weekly-pill">0 sessions this week</span>
+              <span id="guided-sessions-pill" class="mono small-val">0 sessions total</span>
+            </div>
+
             <div class="guided-summary-footer">
               <button id="btn-guided-again" class="btn btn-ghost" type="button" data-i18n="guided.s5.again">
                 Warm Up Again
               </button>
-              <span id="guided-sessions-pill" class="mono small-val">0 sessions completed</span>
               <button id="btn-guided-open-studio" class="btn btn-ghost" type="button" data-i18n="guided.s5.openStudio">
                 Open in Studio
               </button>

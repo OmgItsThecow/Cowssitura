@@ -17,6 +17,15 @@ export const GUIDED_STEP_ORDER: readonly GuidedStepId[] = [
   "summary",
 ] as const;
 
+export const GUIDED_EXERCISE_ROTATION = [
+  "voc-sustained-mah",
+  "ear-chord-tones",
+  "voc-54321-nay",
+  "voc-13531-mum",
+] as const;
+
+export type GuidedExerciseId = (typeof GUIDED_EXERCISE_ROTATION)[number];
+
 export function isGuidedStepId(v: unknown): v is GuidedStepId {
   return (
     v === "audio-check" ||
@@ -53,6 +62,8 @@ export interface GuidedProgress {
   detectedRange: GuidedDetectedRange | null;
   completedSessionsCount: number;
   lastSessionDateIso: string | null;
+  sessionDatesIso: string[];
+  lastActiveDateIso?: string | null;
 }
 
 export function isMonitoringMode(v: string | null): v is MonitoringMode {

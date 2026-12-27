@@ -556,6 +556,24 @@ const EN_STRINGS = {
 
     "guided.canvas.noteAxis": "NOTE",
     "guided.canvas.targetLane": "TARGET",
+
+    // Guided Beginner Flow (Phase 3)
+    "guided.nav.returnToPractice": "Return to Practice →",
+    "guided.reenter.hint": "Updating setup — your practice progress is saved.",
+    "guided.reenter.updated": "Setup updated — ready to return to practice.",
+    "guided.reenter.returnBtn": "Return to Practice",
+    "guided.reenter.returnReadyBtn": "Return to Practice →",
+    "guided.daily.s3Kicker": "DAILY STEP 1 OF 3 · WARM-UP",
+    "guided.daily.s4Kicker": "DAILY STEP 2 OF 3 · PRACTICE",
+    "guided.daily.s5Kicker": "DAILY STEP 3 OF 3 · SUMMARY",
+    "guided.s4.drillRotation": "Drill {i} of {n}",
+    "guided.s5.saving": "Saving...",
+    "guided.s5.savedBtn": "Saved to Journal ✓",
+    "guided.s5.saveFailed": "Could not save to your Voice Journal. Try again.",
+    "guided.s5.weeklyOne": "1 session this week",
+    "guided.s5.weeklyMany": "{n} sessions this week",
+    "guided.s5.totalOne": "1 session total",
+    "guided.s5.totalMany": "{n} sessions total",
 } as const;
 
 const ES_STRINGS: Record<keyof typeof EN_STRINGS, string> = {
@@ -980,6 +998,24 @@ const ES_STRINGS: Record<keyof typeof EN_STRINGS, string> = {
 
     "guided.canvas.noteAxis": "NOTA",
     "guided.canvas.targetLane": "META",
+
+    // Guided Beginner Flow (Phase 3)
+    "guided.nav.returnToPractice": "Volver a practicar →",
+    "guided.reenter.hint": "Actualizando ajustes — tu progreso está guardado.",
+    "guided.reenter.updated": "Ajustes actualizados — listo para volver.",
+    "guided.reenter.returnBtn": "Volver a practicar",
+    "guided.reenter.returnReadyBtn": "Volver a practicar →",
+    "guided.daily.s3Kicker": "PRÁCTICA DIARIA 1 DE 3 · CALENTAMIENTO",
+    "guided.daily.s4Kicker": "PRÁCTICA DIARIA 2 DE 3 · PRÁCTICA",
+    "guided.daily.s5Kicker": "PRÁCTICA DIARIA 3 DE 3 · RESUMEN",
+    "guided.s4.drillRotation": "Ejercicio {i} de {n}",
+    "guided.s5.saving": "Guardando...",
+    "guided.s5.savedBtn": "Guardado en Diario ✓",
+    "guided.s5.saveFailed": "No se pudo guardar en tu Diario Vocal. Intenta de nuevo.",
+    "guided.s5.weeklyOne": "1 sesión esta semana",
+    "guided.s5.weeklyMany": "{n} sesiones esta semana",
+    "guided.s5.totalOne": "1 sesión en total",
+    "guided.s5.totalMany": "{n} sesiones en total",
 };
 
 export const STRINGS: Record<Lang, Record<string, string>> = {
