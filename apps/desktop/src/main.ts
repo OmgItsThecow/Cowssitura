@@ -1,3 +1,5 @@
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import { safeInvoke, setApiErrorReporter } from "./api";
 import { drawCorridorCanvas, drawDroneCanvas } from "./canvas/corridor";
 import { drawMeter, drawRangeMap, midiToName } from "./canvas/helpers";
@@ -2375,8 +2377,26 @@ function isNewerSemver(latest: string, current: string): boolean {
 }
 
 let latestUpdateUrl: string | null = null;
+let pendingUpdate: Update | null = null;
+let updateInstalling = false;
 
 async function checkForUpdates(): Promise<void> {
+  // 1. Try native in-app signed updater first (requires configured pubkey & latest.json).
+  try {
+    const update = await check();
+    if (update) {
+      pendingUpdate = update;
+      $("update-banner-text").textContent = ` · v${update.version} is ready to install`;
+      $("btn-update-download").textContent = "Install & Restart";
+      $("update-banner").classList.remove("hidden");
+      return;
+    }
+    return;
+  } catch {
+    // Plugin unavailable (iOS/dev build) or pubkey not configured yet — fall back to release check.
+  }
+
+  // 2. Fallback: check GitHub releases API and link to the release page.
   const verRes = await safeInvoke<string>("get_app_version", undefined, { silent: true });
   if (!verRes.ok) return;
   try {
@@ -2392,6 +2412,7 @@ async function checkForUpdates(): Promise<void> {
     if (isNewerSemver(tag, verRes.data)) {
       latestUpdateUrl = url;
       $("update-banner-text").textContent = ` · ${tag} is ready (you have v${verRes.data})`;
+      $("btn-update-download").textContent = "Download Update";
       $("update-banner").classList.remove("hidden");
     }
   } catch {
@@ -2402,7 +2423,38 @@ async function checkForUpdates(): Promise<void> {
 window.addEventListener("DOMContentLoaded", async () => {
   wireEvents();
 
-  $("btn-update-download").addEventListener("click", () => {
+  $("btn-update-download").addEventListener("click", async () => {
+    if (pendingUpdate && !updateInstalling) {
+      updateInstalling = true;
+      const btn = $("btn-update-download") as HTMLButtonElement;
+      btn.disabled = true;
+      btn.textContent = "Downloading…";
+      let downloaded = 0;
+      let contentLength = 0;
+      try {
+        await pendingUpdate.downloadAndInstall((event) => {
+          if (event.event === "Started") {
+            contentLength = event.data.contentLength ?? 0;
+            $("update-banner-text").textContent = " · Downloading update…";
+          } else if (event.event === "Progress") {
+            downloaded += event.data.chunkLength;
+            if (contentLength > 0) {
+              const pct = Math.min(100, Math.round((downloaded / contentLength) * 100));
+              $("update-banner-text").textContent = ` · Downloading… ${pct}%`;
+            }
+          } else if (event.event === "Finished") {
+            $("update-banner-text").textContent = " · Installing and restarting…";
+          }
+        });
+        await relaunch();
+      } catch (err) {
+        updateInstalling = false;
+        btn.disabled = false;
+        btn.textContent = "Retry Update";
+        $("update-banner-text").textContent = ` · Update failed: ${String(err)}`;
+      }
+      return;
+    }
     if (latestUpdateUrl) {
       void safeInvoke("open_external_url", { url: latestUpdateUrl });
     }
